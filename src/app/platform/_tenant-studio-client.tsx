@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   BarChart3,
   Boxes,
-  Check,
   Copy,
   ExternalLink,
   Eye,
@@ -16,30 +15,34 @@ import {
   GitBranch,
   Globe,
   KeyRound,
-  Layers,
+  LayoutDashboard,
   Loader2,
+  Monitor,
   Receipt,
   RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Sliders,
-  Sparkles,
   Users,
   Wand2,
   Zap,
 } from "lucide-react";
 import { Paged } from "@/components/ui/pagination";
+import { CustomerControlPanel } from "@/components/platform/customer-control-panel";
+import { KycApprovalCard } from "@/components/platform/kyc-approval-queue";
+import type { Person } from "@/components/platform/people-access";
+import { PermissionMatrix } from "@/components/platform/permission-matrix";
+import type { RoleFlags } from "@/lib/platform/permission-data";
 import { toast } from "sonner";
 import { StatTray, StatusPill } from "@/components/ui/spark";
 import {
-  adminSetUserPasswordAction,
   applyFeatureOverridesBatchAction,
   setFeatureOverrideAction,
   startImpersonationAction,
   updateTenantQuotasAndStatusAction,
-  updateTenantTierAction,
 } from "@/actions/platform";
+import { APP_CHANNEL_LABEL, formatDay, getCustomerState } from "@/lib/platform/customer-state";
 import {
   getDependentFeatures,
   getRequiredPrerequisites,
@@ -52,12 +55,10 @@ import {
   TIER_DEFAULT_FEATURES,
   TIER_META,
   type FeatureKey,
-  type TenantStatus,
   type TierKey,
 } from "@/lib/constants/saas";
-import { Form,
+import {
   Alert,
-  Badge,
   Button,
   Card,
   CardContent,
@@ -65,26 +66,33 @@ import { Form,
   Dialog,
   Input,
   Label,
-  Select,
 } from "@/components/ui/primitives";
 import type { TenantRow } from "@/types/database";
-
-export interface TenantStudioUser {
-  id: string;
-  full_name: string;
-  username: string | null;
-  email: string | null;
-  role: string;
-  is_active: boolean;
-}
 
 export interface TenantStudioStats {
   branchCount: number;
   productCount: number;
+  customerCount: number;
   invoiceCount: number;
+  totalRevenue: number;
+  revenue30d: number;
+  lastInvoiceAt: string | null;
 }
 
-type StudioTab = "studio" | "plan" | "team";
+export interface TenantPaymentRow {
+  id: string;
+  amount: number;
+  payment_mode: string;
+  payment_status: string;
+  reference_no: string | null;
+  notes: string | null;
+  next_due_date: string | null;
+  paid_at: string;
+}
+
+const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+
+type StudioTab = "control" | "studio" | "roles" | "limits";
 
 const CATEGORY_STYLE: Record<
   string,
@@ -200,16 +208,31 @@ export function TenantStudioClient({
   tenant,
   users,
   stats,
+  payments = [],
+  signingReady,
+  permissions,
+  termsAcceptedAt,
 }: {
   tenant: TenantRow;
-  users: TenantStudioUser[];
+  users: Person[];
   stats: TenantStudioStats;
+  payments?: TenantPaymentRow[];
+  /** False until the web host has the Windows app signing key. */
+  signingReady: boolean;
+  /** When they agreed to the current terms; undefined while the terms are unpublished. */
+  termsAcceptedAt?: string | null;
+  permissions: {
+    globalDefaults: Record<string, RoleFlags>;
+    tenantOverrides: Record<string, Record<string, RoleFlags>>;
+  };
 }) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<StudioTab>("studio");
+  const [activeTab, setActiveTab] = useState<StudioTab>("control");
+  const desktop = tenant.app_channel === "desktop";
+  const state = getCustomerState(tenant);
 
   // Optimistic local state for instant zero-lag toggles
-  const [localTier, setLocalTier] = useState<TierKey>(tenant.tier);
+  const localTier: TierKey = tenant.tier;
   const [localOverrides, setLocalOverrides] = useState<Partial<Record<FeatureKey, boolean>>>(
     tenant.feature_overrides ?? {}
   );
@@ -226,31 +249,20 @@ export function TenantStudioClient({
   const [categoryFilter, setCategoryFilter] = useState<string>("All");
   const [onlyOverrides, setOnlyOverrides] = useState(false);
 
-  // Plan & Quotas state
-  const [selectedTier, setSelectedTier] = useState<TierKey>(tenant.tier);
-  const [status, setStatus] = useState<TenantStatus>(tenant.status);
+  // Limits & domain
   const [maxUsers, setMaxUsers] = useState(tenant.max_users);
   const [maxBranches, setMaxBranches] = useState(tenant.max_branches);
   const [maxStorageMb, setMaxStorageMb] = useState(tenant.max_storage_mb);
   const [maxProductPhotos, setMaxProductPhotos] = useState(tenant.max_product_photos ?? 200);
   const [maxRevisionsPerBill, setMaxRevisionsPerBill] = useState(tenant.max_revisions_per_bill ?? 50);
   const [revisionRetentionDays, setRevisionRetentionDays] = useState(tenant.revision_retention_days ?? 180);
-  const [amcDate, setAmcDate] = useState(
-    tenant.amc_renewal_date ? tenant.amc_renewal_date.slice(0, 10) : ""
-  );
   const [customDomain, setCustomDomain] = useState(tenant.custom_domain ?? "");
-  const [savingTier, setSavingTier] = useState(false);
   const [savingQuotas, setSavingQuotas] = useState(false);
 
   // Impersonation loading state
   const [impersonating, setImpersonating] = useState<"read" | "write" | null>(null);
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false);
   const [, startTransition] = useTransition();
-
-  // Password reset modal
-  const [pwTarget, setPwTarget] = useState<TenantStudioUser | null>(null);
-  const [newPw, setNewPw] = useState("");
-  const [savingPw, setSavingPw] = useState(false);
 
   const effectiveTenant = useMemo(
     () => ({ tier: localTier, feature_overrides: localOverrides }),
@@ -369,38 +381,23 @@ export function TenantStudioClient({
     }
   };
 
-  const saveTier = async () => {
-    setSavingTier(true);
-    try {
-      await updateTenantTierAction(tenant.id, selectedTier);
-      setLocalTier(selectedTier);
-      toast.success(`Tier updated to ${TIER_META[selectedTier].name}`);
-      startTransition(() => router.refresh());
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update tier");
-    } finally {
-      setSavingTier(false);
-    }
-  };
-
   const saveQuotas = async () => {
     setSavingQuotas(true);
     try {
       await updateTenantQuotasAndStatusAction(tenant.id, {
-        status,
+        status: tenant.status,
         maxUsers,
         maxBranches,
         maxStorageMb,
         maxProductPhotos,
         maxRevisionsPerBill,
         revisionRetentionDays,
-        amcRenewalDate: amcDate || null,
         customDomain: customDomain || null,
       });
-      toast.success("Tenant quotas & status saved.");
+      toast.success("Limits saved.");
       startTransition(() => router.refresh());
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save quotas");
+      toast.error(err instanceof Error ? err.message : "Failed to save limits");
     } finally {
       setSavingQuotas(false);
     }
@@ -414,6 +411,13 @@ export function TenantStudioClient({
 
   const mbUsed = (Number(tenant.storage_used_bytes || 0) / (1024 * 1024)).toFixed(1);
 
+  const tabs: Array<{ id: StudioTab; label: string; icon: React.ReactNode; badge?: string }> = [
+    { id: "control", label: "Control Panel", icon: <LayoutDashboard className="h-3.5 w-3.5" /> },
+    { id: "studio", label: "Features", icon: <Sliders className="h-3.5 w-3.5" />, badge: `${activeCount}/${FEATURE_KEYS.length}` },
+    ...(desktop ? [] : [{ id: "roles" as const, label: "Role permissions", icon: <KeyRound className="h-3.5 w-3.5" /> }]),
+    { id: "limits", label: "Usage & limits", icon: <GitBranch className="h-3.5 w-3.5" /> },
+  ];
+
   return (
     <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -422,40 +426,49 @@ export function TenantStudioClient({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#77777d] transition-colors hover:text-[#171717]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          All Workspaces
+          All Customers
         </Link>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Link
-            href={`/s/${tenant.slug}`}
-            target="_blank"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-medium text-[#27272a] shadow-[0_1px_2px_rgba(0,0,0,.05),0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#fafafa]"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            Storefront
-            <ExternalLink className="h-3 w-3 opacity-60" />
-          </Link>
-          <button
-            type="button"
-            disabled={impersonating !== null}
-            onClick={() => {
-              setImpersonating("read");
-              void startImpersonationAction(tenant.id, "read");
-            }}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#171717] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#2a2a2a] disabled:opacity-60"
-          >
-            {impersonating === "read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
-            Inspect (Read-Only)
-          </button>
-          <button
-            type="button"
-            disabled={impersonating !== null}
-            onClick={() => setWriteConfirmOpen(true)}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 text-xs font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-60"
-          >
-            {impersonating === "write" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-            Write Mode
-          </button>
-        </div>
+        {desktop ? null : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Link
+              href={`/platform/organisation?tenant=${tenant.id}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-medium text-[#27272a] shadow-[0_1px_2px_rgba(0,0,0,.05),0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#fafafa]"
+            >
+              <Users className="h-3.5 w-3.5" />
+              Add branch or staff
+            </Link>
+            <Link
+              href={`/s/${tenant.slug}`}
+              target="_blank"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-medium text-[#27272a] shadow-[0_1px_2px_rgba(0,0,0,.05),0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#fafafa]"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Storefront
+              <ExternalLink className="h-3 w-3 opacity-60" />
+            </Link>
+            <button
+              type="button"
+              disabled={impersonating !== null}
+              onClick={() => {
+                setImpersonating("read");
+                void startImpersonationAction(tenant.id, "read");
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#171717] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#2a2a2a] disabled:opacity-60"
+            >
+              {impersonating === "read" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
+              Inspect (Read-Only)
+            </button>
+            <button
+              type="button"
+              disabled={impersonating !== null}
+              onClick={() => setWriteConfirmOpen(true)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-rose-600 px-2.5 text-xs font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-60"
+            >
+              {impersonating === "write" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+              Write Mode
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-3">
@@ -465,7 +478,13 @@ export function TenantStudioClient({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1>{tenant.name}</h1>
-            <StatusPill tone={status === "active" ? "success" : "danger"}>{status}</StatusPill>
+            <StatusPill tone={desktop ? "warning" : "neutral"}>
+              <span className="inline-flex items-center gap-1">
+                {desktop ? <Monitor className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
+                {APP_CHANNEL_LABEL[desktop ? "desktop" : "web"]}
+              </span>
+            </StatusPill>
+            <StatusPill tone={state.tone}>{state.label}</StatusPill>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#77777d]">
             <button
@@ -482,51 +501,47 @@ export function TenantStudioClient({
             <span className="capitalize">{tenant.vertical_key}</span>
             <span aria-hidden="true">·</span>
             <span>{TIER_META[localTier].name}</span>
+            {termsAcceptedAt === undefined ? null : (
+              <span className={termsAcceptedAt ? "text-emerald-700" : "text-amber-700"} suppressHydrationWarning>
+                · {termsAcceptedAt ? `Terms accepted ${formatDay(termsAcceptedAt)}` : "Terms not accepted yet"}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTray
-          label="Active Modules"
-          value={`${activeCount}/${FEATURE_KEYS.length}`}
-          footnote={overrideCount > 0 ? `${overrideCount} custom override${overrideCount === 1 ? "" : "s"}` : "Plan defaults"}
+      {tenant.kyc_status && tenant.kyc_status !== "approved" ? (
+        <KycApprovalCard
+          item={
+            {
+              id: tenant.id,
+              name: tenant.name,
+              slug: tenant.slug,
+              vertical_key: tenant.vertical_key,
+              tier: localTier,
+              app_channel: tenant.app_channel,
+              kyc_status: tenant.kyc_status,
+              kyc_phone: tenant.kyc_phone ?? null,
+              kyc_gstin: tenant.kyc_gstin ?? null,
+              kyc_address: tenant.kyc_address ?? null,
+              kyc_submitted_at: tenant.kyc_submitted_at ?? null,
+              kyc_rejection_reason: tenant.kyc_rejection_reason ?? null,
+              owner_name: users.find((u) => u.role === "owner")?.full_name ?? null,
+              owner_email: users.find((u) => u.role === "owner")?.email ?? null,
+            }
+          }
         />
-        <StatTray label="Team Seats" value={`${users.length}/${maxUsers}`} footnote="Staff accounts" />
-        <StatTray label="Branches" value={`${stats.branchCount}/${maxBranches}`} footnote={`${mbUsed} MB stored`} />
-        <StatTray label="Activity" value={stats.invoiceCount} unit="Bills" footnote={`${stats.productCount} product models`} />
-      </div>
+      ) : null}
 
-      {/* Studio Navigation Segmented Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex max-w-full overflow-x-auto no-scrollbar rounded-full bg-[#f1f1f2] p-[3px]">
-          {(
-            [
-              {
-                id: "studio",
-                label: "Mix & Match Feature Studio",
-                icon: <Sliders className="h-3.5 w-3.5" />,
-                badge: `${activeCount}/${FEATURE_KEYS.length}`,
-              },
-              {
-                id: "plan",
-                label: "Plan, Quotas & Domain",
-                icon: <Layers className="h-3.5 w-3.5" />,
-                badge: localTier.replace("tier_", "T"),
-              },
-              {
-                id: "team",
-                label: "Team & Passwords",
-                icon: <Users className="h-3.5 w-3.5" />,
-                badge: String(users.length),
-              },
-            ] as const
-          ).map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-all duration-200 cursor-pointer ${
+              aria-pressed={activeTab === t.id}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all duration-200 cursor-pointer ${
                 activeTab === t.id
                   ? "bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,.08),0_0_0_1px_rgba(0,0,0,.03)]"
                   : "text-[#77777d] hover:text-[#171717]"
@@ -534,15 +549,15 @@ export function TenantStudioClient({
             >
               {t.icon}
               <span>{t.label}</span>
-              <span
-                className={`rounded-full px-1.5 py-px font-mono text-[10px] font-medium ${
-                  activeTab === t.id
-                    ? "bg-[#171717] text-white"
-                    : "bg-[#e4e4e7] text-[#55555b]"
-                }`}
-              >
-                {t.badge}
-              </span>
+              {t.badge ? (
+                <span
+                  className={`rounded-full px-1.5 py-px font-mono text-[10px] font-medium ${
+                    activeTab === t.id ? "bg-[#171717] text-white" : "bg-[#e4e4e7] text-[#55555b]"
+                  }`}
+                >
+                  {t.badge}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
@@ -563,6 +578,18 @@ export function TenantStudioClient({
           </button>
         )}
       </div>
+
+      {activeTab === "control" && (
+        <CustomerControlPanel
+          // Reload the form fields whenever the saved values change.
+          key={[tenant.tier, tenant.amc_renewal_date, tenant.yearly_renewal_price, tenant.renewal_notes, tenant.desktop_machine_code].join("|")}
+          tenant={tenant}
+          users={users}
+          payments={payments}
+          signingReady={signingReady}
+          onOpenFeatures={() => setActiveTab("studio")}
+        />
+      )}
 
       {/* TAB 1: CREATIVE MIX & MATCH FEATURE STUDIO */}
       {activeTab === "studio" && (
@@ -822,232 +849,68 @@ export function TenantStudioClient({
         </div>
       )}
 
-      {/* TAB 2: PLAN, QUOTAS & DOMAIN */}
-      {activeTab === "plan" && (
-        <div className="space-y-6">
-          {/* Interactive 4-Tier Visual Cards */}
-          <Card>
-            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">Subscription Tier</h3>
-                <p className="text-xs text-slate-500">
-                  Pick a base tier for this workspace — custom Mix &amp; Match overrides remain preserved.
-                </p>
-              </div>
-              <Button
-                onClick={saveTier}
-                disabled={savingTier || selectedTier === localTier}
-              >
-                {savingTier ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
-                )}
-                {savingTier ? "Applying..." : "Apply Selected Tier"}
-              </Button>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {(Object.keys(TIER_META) as TierKey[]).map((tk) => {
-                const tm = TIER_META[tk];
-                const isSelected = selectedTier === tk;
-                const isCurrent = localTier === tk;
-                const modCount = TIER_DEFAULT_FEATURES[tk].length;
-                return (
-                  <button
-                    key={tk}
-                    type="button"
-                    onClick={() => setSelectedTier(tk)}
-                    className={`relative flex flex-col justify-between rounded-[14px] border p-4 text-left transition-all cursor-pointer ${
-                      isSelected
-                        ? "border-[#171717] bg-indigo-50/40 ring-2 ring-[#171717]/20"
-                        : "border-slate-200 bg-white hover:border-slate-300"
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold uppercase tracking-wide text-[#171717]">
-                          {tk.replace("tier_", "Tier ")}
-                        </span>
-                        {isCurrent ? (
-                          <Badge variant="success">Current</Badge>
-                        ) : isSelected ? (
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#171717] text-white">
-                            <Check className="h-3 w-3" />
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 text-sm font-semibold text-slate-900">
-                        {tm.name.split("—")[1]?.trim() ?? tm.name}
-                      </p>
-                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-                        {tm.summary}
-                      </p>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-900">
-                        ₹{tm.priceInr.toLocaleString("en-IN")}
-                      </span>
-                      <span className="text-[11px] text-slate-500">{modCount} modules</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </CardContent>
-          </Card>
-
-          {/* Quotas, Status, AMC & Custom Domain */}
-          <Card>
-            <CardHeader>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Quotas, Status, AMC &amp; Custom Domain
-              </h3>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div>
-                  <Label>Workspace Status</Label>
-                  <Select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as TenantStatus)}
-                  >
-                    <option value="active">Active (Live)</option>
-                    <option value="suspended">Suspended (Locked Out)</option>
-                  </Select>
-                </div>
-                <div>
-                  <Label>Max Staff Seats</Label>
-                  <Input
-                    type="number"
-                    min={1}
-                    value={maxUsers}
-                    onChange={(e) => setMaxUsers(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>Max Branches</Label>
-                  <Input
-                    type="number"
-                    min={1}
-                    value={maxBranches}
-                    onChange={(e) => setMaxBranches(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>Max R2 Storage (MB)</Label>
-                  <Input
-                    type="number"
-                    min={50}
-                    value={maxStorageMb}
-                    onChange={(e) => setMaxStorageMb(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>Max Product Photos (R2 Cap)</Label>
-                  <Input
-                    type="number"
-                    min={10}
-                    max={10000}
-                    value={maxProductPhotos}
-                    onChange={(e) => setMaxProductPhotos(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>Max Edits Kept Per Bill</Label>
-                  <Input
-                    type="number"
-                    min={5}
-                    max={500}
-                    value={maxRevisionsPerBill}
-                    onChange={(e) => setMaxRevisionsPerBill(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>Bill History Retention (Days)</Label>
-                  <Input
-                    type="number"
-                    min={7}
-                    max={3650}
-                    value={revisionRetentionDays}
-                    onChange={(e) => setRevisionRetentionDays(Number(e.target.value))}
-                  />
-                </div>
-                <div>
-                  <Label>AMC Renewal Date</Label>
-                  <Input
-                    type="date"
-                    value={amcDate}
-                    onChange={(e) => setAmcDate(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <Label>Custom Storefront Domain</Label>
-                  <Input
-                    value={customDomain}
-                    onChange={(e) => setCustomDomain(e.target.value)}
-                    placeholder="shop.client.in"
-                  />
-                </div>
-              </div>
-
-              {customDomain && (
-                <Alert variant="info" title="Client DNS Instructions">
-                  Ask client to point <code>{customDomain}</code> via{" "}
-                  <strong>CNAME → cname.vercel-dns.com</strong> (and add the domain in Vercel
-                  Project Settings).
-                </Alert>
-              )}
-
-              <Button onClick={saveQuotas} disabled={savingQuotas}>
-                {savingQuotas && <Loader2 className="h-4 w-4 animate-spin" />}
-                {savingQuotas ? "Saving..." : "Save Quotas & Status"}
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
+      {activeTab === "roles" && !desktop && (
+        <PermissionMatrix
+          tenantId={tenant.id}
+          globalDefaults={permissions.globalDefaults}
+          tenantOverrides={permissions.tenantOverrides}
+        />
       )}
 
-      {/* TAB 3: TEAM & DIRECT PASSWORD MANAGEMENT */}
-      {activeTab === "team" && (
+      {activeTab === "limits" && (
+        <div className="space-y-3.5">
+        {desktop ? (
+          <Alert variant="info" title="Windows app customer">
+            Their bills, stock and staff live on the shop PC, so usage is not shown here.
+          </Alert>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <StatTray label="Total sales" value={inr(stats.totalRevenue)} footnote={`${inr(stats.revenue30d)} in the last 30 days`} />
+            <StatTray label="Bills" value={stats.invoiceCount} footnote={`${stats.productCount} products · ${stats.customerCount} customers`} />
+            <StatTray label="People" value={`${users.filter((u) => !u.deleted_at).length}/${maxUsers}`} footnote={`${stats.branchCount}/${maxBranches} branches`} />
+            <StatTray label="Storage" value={mbUsed} unit="MB" footnote={`of ${maxStorageMb} MB`} />
+          </div>
+        )}
         <Card>
           <CardHeader>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Tenant Users &amp; Direct Password Management ({users.length})
-            </h3>
+            <h3 className="text-sm font-semibold text-slate-900">Limits &amp; Custom Domain</h3>
+            <p className="text-xs text-slate-500">Rarely needed. Plan, renewal, payments and blocking are on the Control Panel.</p>
           </CardHeader>
-          <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Paged items={users} size={8}>{(pagedRows) => pagedRows.map((u) => (
-              <div
-                key={u.id}
-                className="flex items-center justify-between gap-3 rounded-[14px] border border-slate-200/80 bg-slate-50/50 p-3.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="truncate text-sm font-semibold text-slate-900">{u.full_name}</p>
-                    <Badge
-                      variant={
-                        u.role === "owner"
-                          ? "info"
-                          : u.role === "branch_admin"
-                            ? "warning"
-                            : "default"
-                      }
-                    >
-                      {u.role.replace("_", " ")}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 truncate text-xs text-slate-500">
-                    <code>{u.username ?? "—"}</code> • {u.email ?? "No email"}
-                  </p>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {(
+                [
+                  ["Max Staff Seats", maxUsers, setMaxUsers, 1],
+                  ["Max Branches", maxBranches, setMaxBranches, 1],
+                  ["Max R2 Storage (MB)", maxStorageMb, setMaxStorageMb, 50],
+                  ["Max Product Photos", maxProductPhotos, setMaxProductPhotos, 10],
+                  ["Max Edits Kept Per Bill", maxRevisionsPerBill, setMaxRevisionsPerBill, 5],
+                  ["Bill History Retention (Days)", revisionRetentionDays, setRevisionRetentionDays, 7],
+                ] as const
+              ).map(([label, value, setValue, min]) => (
+                <div key={label}>
+                  <Label>{label}</Label>
+                  <Input type="number" min={min} value={value} onChange={(e) => setValue(Number(e.target.value))} />
                 </div>
-                <Button size="sm" variant="outline" onClick={() => setPwTarget(u)}>
-                  <KeyRound className="h-3.5 w-3.5" />
-                  Password
-                </Button>
+              ))}
+              <div className="sm:col-span-2 lg:col-span-3">
+                <Label>Custom Storefront Domain</Label>
+                <Input value={customDomain} onChange={(e) => setCustomDomain(e.target.value)} placeholder="shop.client.in" />
               </div>
-            ))}</Paged>
+            </div>
+            {customDomain && (
+              <Alert variant="info" title="Client DNS Instructions">
+                Add <code>{customDomain}</code> in Cloudflare: Workers &amp; Pages → <strong>app</strong> → Settings →
+                Domains &amp; Routes → Add custom domain. The domain must be in your Cloudflare account.
+              </Alert>
+            )}
+            <Button onClick={saveQuotas} disabled={savingQuotas}>
+              {savingQuotas && <Loader2 className="h-4 w-4 animate-spin" />}
+              {savingQuotas ? "Saving..." : "Save Limits"}
+            </Button>
           </CardContent>
         </Card>
+        </div>
       )}
 
       {/* Dependency Resolution Dialog (replaces window.confirm) */}
@@ -1137,48 +1000,6 @@ export function TenantStudioClient({
         </div>
       </Dialog>
 
-      {/* Direct Password Set Dialog */}
-      <Dialog
-        open={Boolean(pwTarget)}
-        onClose={() => setPwTarget(null)}
-        title="Set / Replace User Password"
-        subtitle={pwTarget ? `${pwTarget.full_name} (${pwTarget.role})` : ""}
-      >
-        <Form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!pwTarget) return;
-            setSavingPw(true);
-            try {
-              await adminSetUserPasswordAction(pwTarget.id, newPw, true);
-              toast.success("Password updated & active sessions revoked.");
-              setPwTarget(null);
-              setNewPw("");
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Failed to update password");
-            } finally {
-              setSavingPw(false);
-            }
-          }}
-          className="space-y-3"
-        >
-          <div>
-            <Label>New Temporary Password (min 8 chars)</Label>
-            <Input
-              type="text"
-              minLength={8}
-              value={newPw}
-              onChange={(e) => setNewPw(e.target.value)}
-              placeholder="Enter strong temporary password"
-              required
-            />
-          </div>
-          <Button type="submit" className="w-full" disabled={savingPw}>
-            {savingPw && <Loader2 className="h-4 w-4 animate-spin" />}
-            {savingPw ? "Saving..." : "Save Password & Revoke Sessions"}
-          </Button>
-        </Form>
-      </Dialog>
     </div>
   );
 }

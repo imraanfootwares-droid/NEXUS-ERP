@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
 import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
@@ -37,6 +37,9 @@ function SingleBarcodeSvg({ value }: { value: string }) {
 }
 
 /** Printable Legal Metrology Shoe-Box / Product Sticker Sheet */
+/** Labels on screen and in one print job; every product is reachable with Previous / Next. */
+const LABELS_PER_SET = 300;
+
 export function BarcodeLabelSheet({
   items,
   manufacturerInfo,
@@ -48,19 +51,31 @@ export function BarcodeLabelSheet({
   customerCare: string;
   mfgMonthYear: string;
 }) {
+  const [chosen, setSheet] = useState(0);
+  const sheets = Math.max(1, Math.ceil(items.length / LABELS_PER_SET));
+  const sheet = Math.min(chosen, sheets - 1);
   return (
     <div className="print-doc space-y-4">
       <div className="no-print flex justify-between items-center">
         <p className="text-xs text-slate-600">
           Legal Metrology Ready Labels ({items.length} labels) — MRP incl. of all taxes, Mfg Date &amp; Net Qty
         </p>
+        {sheets > 1 && (
+          <div className="flex items-center gap-2 text-xs">
+            <Button size="sm" variant="outline" disabled={sheet === 0} onClick={() => setSheet(sheet - 1)}>Previous</Button>
+            <span>
+              Set {sheet + 1} of {sheets}
+            </span>
+            <Button size="sm" variant="outline" disabled={sheet >= sheets - 1} onClick={() => setSheet(sheet + 1)}>Next</Button>
+          </div>
+        )}
         <Button size="sm" onClick={() => window.print()}>
           <Printer className="h-4 w-4" /> Print Sticker Sheet
         </Button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 print:grid-cols-3">
-        {items.map((it, idx) => (
+        {items.slice(sheet * LABELS_PER_SET, (sheet + 1) * LABELS_PER_SET).map((it, idx) => (
           <div
             key={`${it.sku}-${idx}`}
             className="border border-slate-300 rounded-lg p-3 bg-white text-[10px] leading-tight space-y-1 break-inside-avoid"

@@ -121,8 +121,10 @@ export async function allocateNextOfflineInvoiceNumber(
   await db.put("devices", { ...dev, next_seq: seq + 1 });
   const prefix = `${dev.branch_code.slice(0, 4).toUpperCase()}${dev.device_no}`;
   const seqStr = String(seq).padStart(4, "0");
+  // Same rule as the database: GST numbers hold 16 characters at most.
+  const usual = `${prefix}/${fyCode}/${seqStr}`;
   return {
-    invoiceNumber: `${prefix}/${fyCode}/${seqStr}`,
+    invoiceNumber: usual.length <= 16 ? usual : `${prefix}${fyCode.slice(0, 2)}/${seqStr}`,
     deviceId: dev.device_id,
     deviceSeq: seq,
   };

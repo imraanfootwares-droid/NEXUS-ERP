@@ -1,0 +1,15 @@
+{
+  "name": "Nexus ERP Super Admin",
+  "short_name": "Nexus Admin",
+  "description": "Approve and manage Nexus ERP customers",
+  "id": "/platform",
+  "start_url": "/platform/tenants",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#171717",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

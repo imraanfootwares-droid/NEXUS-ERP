@@ -7,11 +7,19 @@ import {
   isSameOriginRequest,
   signSessionToken,
 } from "@/lib/auth/crypto";
-import { VERTICAL_PRESETS } from "@/lib/catalog/verticals";
-import { PERMISSION_DEFINITIONS, TIER_META } from "@/lib/constants/saas";
+import { TIER_META } from "@/lib/constants/saas";
 import { withPlatformTx } from "@/lib/db";
-import { isConfigured } from "@/lib/env";
-import type { VerticalKey } from "@/types/database";
+import { isConfigured, isDesktopMode } from "@/lib/env";
+import {
+  CloudRequestError,
+  getCloudBaseUrl,
+  localTenantExists,
+  registerWithCloud,
+} from "@/lib/licensing/cloud-link";
+import { getDesktopLicenseStatus } from "@/lib/licensing/store";
+import { recordAcceptance } from "@/lib/legal/acceptance";
+import { LEGAL_VERSION, isLegalReady } from "@/lib/legal/operator";
+import { provisionSignupWorkspace } from "@/lib/tenants/provision-signup";
 
 export const runtime = "nodejs";
 
@@ -21,6 +29,11 @@ const signupSchema = z.object({
   fullName: z.string().min(2).max(120),
   email: z.string().email(),
   password: z.string().min(8),
+  phone: z.string().trim().max(30).optional(),
+  gstin: z.string().trim().max(30).optional(),
+  address: z.string().trim().max(300).optional(),
+  /** Version of the terms the person ticked. */
+  acceptedTerms: z.string().max(20).optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -42,78 +55,90 @@ export async function POST(request: NextRequest) {
     }
 
     const input = parsed.data;
-    const cleanEmail = input.email.trim().toLowerCase();
-    const baseSlug =
-      input.businessName
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 40) || "workspace";
-
-    const tierMeta = TIER_META.tier_1;
-    const result = await withPlatformTx(async (client) => {
-      const emailCheck = await client.query<{ id: string }>(
-        "SELECT id FROM public.profiles WHERE LOWER(email) = $1 LIMIT 1",
-        [cleanEmail]
+    if (isLegalReady() && input.acceptedTerms !== LEGAL_VERSION) {
+      return NextResponse.json(
+        { error: "Please accept the Terms of Service, Privacy Policy and Refund Policy to continue." },
+        { status: 400 }
       );
-      if (emailCheck.rows.length > 0) {
-        throw new Error("An account with this email already exists.");
+    }
+    const desktop = isDesktopMode();
+    const desktopLic = getDesktopLicenseStatus();
+    // A PC that already holds a valid activation key was approved by the Super Admin.
+    const activated = Boolean(desktopLic && !desktopLic.locked);
+    // Web sign-ups, and new Windows app sign-ups, wait for Super Admin approval.
+    const needsApproval = !activated;
+    const kycPhone = input.phone?.trim() || null;
+    const kycGstin = input.gstin?.trim().toUpperCase() || null;
+    const kycAddress = input.address?.trim() || null;
+
+    if (needsApproval && (!kycPhone || kycPhone.replace(/\D/g, "").length < 8)) {
+      return NextResponse.json(
+        { error: "Please enter a valid Phone / WhatsApp number for KYC verification." },
+        { status: 400 }
+      );
+    }
+
+    if (desktop) {
+      if (await localTenantExists()) {
+        return NextResponse.json(
+          { error: "This PC already has a business account. Please sign in instead." },
+          { status: 400 }
+        );
       }
-
-      const slugCheck = await client.query<{ id: string }>(
-        "SELECT id FROM public.tenants WHERE slug = $1 LIMIT 1",
-        [baseSlug]
-      );
-      const cleanSlug =
-        slugCheck.rows.length > 0
-          ? `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`
-          : baseSlug;
-
-      const tRes = await client.query<{ id: string }>(
-        `INSERT INTO public.tenants (name, slug, vertical_key, tier, max_users, max_branches, max_storage_mb)
-         VALUES ($1, $2, $3, 'tier_1', $4, $5, 250)
-         RETURNING id`,
-        [input.businessName.trim(), cleanSlug, input.verticalKey, tierMeta.maxUsers, tierMeta.maxBranches]
-      );
-      const tid = tRes.rows[0].id;
-
-      for (const p of PERMISSION_DEFINITIONS) {
-        for (const role of ["owner", "branch_admin", "worker"] as const) {
-          await client.query(
-            `INSERT INTO public.tenant_role_permissions (tenant_id, role, permission_key, allowed)
-             VALUES ($1, $2, $3, $4)`,
-            [tid, role, p.key, p[role]]
+      if (needsApproval) {
+        if (!getCloudBaseUrl()) {
+          return NextResponse.json(
+            { error: "Enter your activation key first. Open the Activation screen to continue." },
+            { status: 400 }
           );
         }
+        // Register with the Super Admin before creating anything on this PC.
+        await registerWithCloud({
+          businessName: input.businessName.trim(),
+          verticalKey: input.verticalKey,
+          fullName: input.fullName.trim(),
+          email: input.email.trim(),
+          password: input.password,
+          phone: kycPhone!,
+          gstin: kycGstin ?? undefined,
+          address: kycAddress ?? undefined,
+          acceptedTerms: input.acceptedTerms,
+        });
       }
+    }
 
-      const preset = VERTICAL_PRESETS[input.verticalKey as VerticalKey];
-      await client.query(
-        "INSERT INTO public.uoms (tenant_id, code, allow_decimal) VALUES ($1, $2, $3)",
-        [tid, preset.defaultUom, preset.allowDecimal]
-      );
+    const tier = activated ? desktopLic!.tier : "tier_1";
+    const meta = TIER_META[tier];
+    const kycStatus = needsApproval ? "pending" : "approved";
 
-      const bRes = await client.query<{ id: string }>(
-        `INSERT INTO public.branches (tenant_id, name, code, type, state_code, is_default)
-         VALUES ($1, 'Main Branch', 'MAIN', 'retail', '27', true)
-         RETURNING id`,
-        [tid]
-      );
-
-      const pRes = await client.query<{ id: string }>(
-        `INSERT INTO public.profiles (tenant_id, role, full_name, email, username, password_hash, must_change_password)
-         VALUES ($1, 'owner', $2, $3, NULL, $4, false)
-         RETURNING id`,
-        [tid, input.fullName.trim(), cleanEmail, hashPassword(input.password)]
-      );
-
-      await client.query(
-        "INSERT INTO public.user_branch_assignments (user_id, branch_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        [pRes.rows[0].id, bRes.rows[0].id, tid]
-      );
-
-      return { userId: pRes.rows[0].id, tenantId: tid };
+    const result = await withPlatformTx(async (client) => {
+      const created = await provisionSignupWorkspace(client, {
+        businessName: input.businessName,
+        verticalKey: input.verticalKey,
+        ownerName: input.fullName,
+        email: input.email,
+        passwordHash: hashPassword(input.password),
+        phone: kycPhone,
+        gstin: kycGstin,
+        address: kycAddress,
+        appChannel: desktop ? "desktop" : "web",
+        kycStatus,
+        tier,
+        featureOverrides: desktopLic?.featureOverrides ?? {},
+        maxUsers: desktopLic?.maxUsers ?? meta.maxUsers,
+        maxBranches: desktopLic?.maxBranches ?? meta.maxBranches,
+        maxStorageMb: desktopLic?.maxStorageMb ?? 1024,
+      });
+      if (isLegalReady()) {
+        await recordAcceptance(client, {
+          tenantId: created.tenantId,
+          userId: created.userId,
+          via: desktop ? "windows_app" : "signup",
+          ip: request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim(),
+          userAgent: request.headers.get("user-agent"),
+        });
+      }
+      return created;
     });
 
     const token = await signSessionToken({
@@ -126,8 +151,12 @@ export async function POST(request: NextRequest) {
 
     const res = NextResponse.json({
       ok: true,
-      redirectTo: "/dashboard",
-      message: "Workspace created! Welcome to Nexus ERP.",
+      kycPending: kycStatus === "pending",
+      redirectTo: kycStatus === "pending" ? "/kyc-pending" : "/dashboard",
+      message:
+        kycStatus === "pending"
+          ? "Registered! Your account is waiting for administrator approval."
+          : "Workspace created! Welcome to Nexus ERP.",
     });
     const proto =
       request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ??
@@ -141,9 +170,10 @@ export async function POST(request: NextRequest) {
     });
     return res;
   } catch (err) {
+    const status = err instanceof CloudRequestError && err.offline ? 503 : 400;
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Signup failed." },
-      { status: 400 }
+      { status }
     );
   }
 }

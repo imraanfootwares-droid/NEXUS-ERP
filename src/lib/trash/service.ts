@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { isDesktopMode } from "@/lib/env";
 
 export type TrashEntityType = "invoice" | "purchase" | "expense" | "ledger_entry";
 
@@ -17,11 +18,12 @@ export interface TrashItemRow {
 }
 
 /**
- * Lazily purges expired trash items (>15 days old) for this tenant.
- * Uses the composite index (tenant_id, expires_at DESC) so it completes in <1ms
- * with zero background polling or extra cron load.
+ * Lazily purges expired trash items (>15 days old) for this tenant on Cloud.
+ * On the offline Windows Desktop app the shop owns their data on their own PC,
+ * so deleted items are NEVER auto-purged (soft delete is permanent until the owner empties Trash).
  */
 export async function purgeExpiredTrashForTenant(client: PoolClient, tenantId: string): Promise<number> {
+  if (isDesktopMode()) return 0;
   const res = await client.query(
     "DELETE FROM public.trash_items WHERE tenant_id = $1 AND expires_at <= now()",
     [tenantId]
@@ -30,7 +32,8 @@ export async function purgeExpiredTrashForTenant(client: PoolClient, tenantId: s
 }
 
 /**
- * Moves a deleted bill, purchase bill, expense, or ledger entry into the 15-day Trash Bin.
+ * Soft-deletes a bill, purchase bill, expense, or ledger entry into the Trash Bin
+ * (15-day auto-clear on Cloud; never auto-cleared on Desktop).
  */
 export async function moveItemToTrash(
   client: PoolClient,
@@ -47,10 +50,11 @@ export async function moveItemToTrash(
   }
 ) {
   await purgeExpiredTrashForTenant(client, params.tenantId);
+  const retention = isDesktopMode() ? "100 years" : "15 days";
   await client.query(
     `INSERT INTO public.trash_items
        (tenant_id, entity_type, entity_id, title, subtitle, amount, snapshot, deleted_by, deleted_by_name, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now() + interval '15 days')`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now() + $10::interval)`,
     [
       params.tenantId,
       params.entityType,
@@ -61,6 +65,7 @@ export async function moveItemToTrash(
       JSON.stringify(params.snapshot ?? {}),
       params.deletedBy,
       params.deletedByName,
+      retention,
     ]
   );
 }

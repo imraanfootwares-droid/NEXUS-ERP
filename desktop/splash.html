@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Starting Nexus ERP...</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: linear-gradient(135deg, #09090b 0%, #18181b 100%);
+      color: #fafafa;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      border: 1px solid #27272a;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .badge { width: 64px; height: 64px; margin-bottom: 18px; }
+    h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    p { margin-top: 8px; font-size: 13px; color: #a1a1aa; }
+    .bar {
+      margin-top: 22px; width: 220px; height: 4px; border-radius: 99px;
+      background: #27272a; overflow: hidden;
+    }
+    .bar-fill {
+      width: 45%; height: 100%; border-radius: 99px;
+      background: #38bdf8;
+      animation: slide 1.2s ease-in-out infinite;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(320%); }
+    }
+  </style>
+</head>
+<body>
+  <svg class="badge" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+    <rect width="64" height="64" rx="16" fill="#0B1120"/>
+    <path d="M16 44V20L32 32L48 20V44" stroke="#38BDF8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M16 44L32 32L48 44" stroke="#818CF8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <h1>Nexus ERP Desktop</h1>
+  <p>Starting local database &amp; offline workspace...</p>
+  <div class="bar"><div class="bar-fill"></div></div>
+</body>
+</html>

@@ -74,13 +74,13 @@ const NEW_HIGHLIGHTS_BY_TIER: Record<
   ],
   tier_3: [
     {
-      title: "Free AI Physical Bill Scanner (₹0 AI Cost)",
+      title: "AI-Assisted Bill Scanner",
       detail: "Auto-builds a smart prompt for ChatGPT, Gemini, AI Studio or DeepSeek, previews items before saving & auto-creates new products.",
       isNew: true,
     },
     {
-      title: "Physical Bill Photo Archive (Optimized WebP)",
-      detail: "Auto-compresses supplier paper bill photos (~100 KB WebP) to R2 so you can inspect original bills anytime in the ledger.",
+      title: "Physical Bill Photo Archive (Optimized Photos)",
+      detail: "Auto-compresses supplier paper bill photos (~100 KB) so you can inspect original bills anytime in the ledger.",
       isNew: true,
     },
     {
@@ -89,8 +89,13 @@ const NEW_HIGHLIGHTS_BY_TIER: Record<
       isNew: true,
     },
     {
-      title: "Automated Daily Cloud Backups & Multi-Shop",
-      detail: "Nightly cloud backups, unified Shops & Team command center, branch transfers & owner profit analytics.",
+      title: "Automatic Cloud Backups & Multi-Shop",
+      detail: "Cloud backups every two days, unified Shops & Team command center, branch transfers & owner profit analytics.",
+    },
+    {
+      title: "1-Click PDF Catalogue Export",
+      detail: "Make a photo price list with your logo and share it on WhatsApp or print it.",
+      isNew: true,
     },
   ],
   tier_4: [
@@ -106,10 +111,10 @@ const NEW_HIGHLIGHTS_BY_TIER: Record<
     },
     {
       title: "Live Photo Showcase Website (/s/your-shop)",
-      detail: "Fast mobile-ready storefront with compressed WebP gallery and custom domain support.",
+      detail: "Fast mobile-ready storefront with compressed photo gallery and custom domain support.",
     },
     {
-      title: "1-Click PDF Catalogue & Enquiries Inbox",
+      title: "Customer Enquiries Inbox",
       detail: "Downloadable photo brochure for WhatsApp + built-in Enquiries inbox with status tracking.",
       isNew: true,
     },
@@ -124,12 +129,12 @@ const PREMIUM_ADMIN_ADDONS: Array<{
   {
     key: "ai_bill_scanner",
     resourceImpact: "Light DB",
-    adminNote: "Unlock the Zero-Cost AI Physical Bill Scanner (ChatGPT/Gemini/AI Studio/DeepSeek prompt + JSON stock import) on-demand for any Tier 1 or Tier 2 shop.",
+    adminNote: "Unlock the AI-Assisted Bill Scanner (ChatGPT/Gemini/AI Studio/DeepSeek prompt + JSON stock import) on-demand for any Tier 1 or Tier 2 shop.",
   },
   {
     key: "bill_photo_archive",
     resourceImpact: "Cloud / R2",
-    adminNote: "Unlock Optimized Physical Bill Photo Archive (compressed WebP stored in R2 & viewable in ledger) on-demand for any Tier 1 or Tier 2 shop.",
+    adminNote: "Unlock Optimized Physical Bill Photo Archive (compressed photos, viewable in the ledger) on-demand for any Tier 1 or Tier 2 shop.",
   },
   {
     key: "bill_edit_history",
@@ -144,7 +149,7 @@ const PREMIUM_ADMIN_ADDONS: Array<{
   {
     key: "daily_backups",
     resourceImpact: "Cloud / R2",
-    adminNote: "Enable nightly automated cloud backups for selected Tier 1/2 shops. Skips unchanged businesses automatically.",
+    adminNote: "Enable automatic cloud backups (every two days) for selected Tier 1/2 shops. Skips unchanged businesses automatically.",
   },
   {
     key: "public_website_cms",
@@ -209,7 +214,7 @@ const SUPER_ADMIN_QUOTAS = [
     label: "Bill History Retention",
     defaultVal: "180 days",
     range: "7 – 3,650 days",
-    desc: "Nightly housekeeping clears expired history snapshots past each shop's window.",
+    desc: "Scheduled housekeeping clears expired history snapshots past each shop's window.",
     icon: Database,
   },
   {
@@ -380,14 +385,6 @@ export default function FeaturesAndPlansPage() {
                     {meta.name.replace(/^Tier \d — /, "")}
                   </h3>
 
-                  <div className="mt-2.5 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-[26px] font-semibold tracking-[-0.03em] text-[#0B0F19]">
-                      ₹{meta.priceInr.toLocaleString("en-IN")}
-                    </span>
-                    <span className="text-xs text-[#8A94A6] line-through">
-                      ₹{meta.marketPriceInr.toLocaleString("en-IN")}
-                    </span>
-                  </div>
                   <p className="mt-1 text-[11.5px] font-medium text-[#5F6B7E]">
                     Up to {meta.maxUsers} staff · {meta.maxBranches} {meta.maxBranches === 1 ? "branch" : "branches"}
                   </p>
@@ -555,9 +552,6 @@ export default function FeaturesAndPlansPage() {
                       <span className="block text-[11px] font-normal text-[#5F6B7E]">
                         {TIER_META[t].name.replace(/^Tier \d — /, "")}
                       </span>
-                      <span className="mt-1 block text-xs font-semibold tabular-nums text-[#2475FF]">
-                        ₹{TIER_META[t].priceInr.toLocaleString("en-IN")}
-                      </span>
                     </th>
                   ))}
                 </tr>
@@ -645,6 +639,7 @@ export default function FeaturesAndPlansPage() {
             <Link href="/" className="hover:text-[#2475FF]">Home</Link>
             <Link href="/login" className="hover:text-[#2475FF]">Business Login</Link>
             <Link href="/login?portal=super" className="hover:text-[#2475FF]">Platform Admin</Link>
+            <Link href="/legal" className="hover:text-[#2475FF]">Terms &amp; Privacy</Link>
           </div>
         </div>
       </footer>

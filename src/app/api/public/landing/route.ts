@@ -34,8 +34,6 @@ export async function GET() {
     key,
     name: TIER_META[key].name,
     summary: TIER_META[key].summary,
-    priceInr: TIER_META[key].priceInr,
-    marketPriceInr: TIER_META[key].marketPriceInr,
     maxUsers: TIER_META[key].maxUsers,
     maxBranches: TIER_META[key].maxBranches,
   }));

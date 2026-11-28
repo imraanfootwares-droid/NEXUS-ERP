@@ -2,6 +2,7 @@ import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import { CustomersClient, type SupplierLedgerRow } from "@/app/dashboard/customers/_client";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +47,7 @@ export default async function SuppliersPage() {
            LEFT JOIN prod_links pl ON pl.supplier_id = s.id
            WHERE s.tenant_id = $1
            ORDER BY s.current_due DESC, s.name ASC
-           LIMIT 500`,
+           LIMIT 100000`,
           [ctx.tenant!.id]
         ),
         client.query<{ name: string; model_code: string }>(
@@ -54,7 +55,7 @@ export default async function SuppliersPage() {
            FROM public.products
            WHERE tenant_id = $1 AND is_active = true
            ORDER BY name ASC
-           LIMIT 200`,
+           LIMIT 100000`,
           [ctx.tenant!.id]
         ),
       ]);
@@ -76,6 +77,11 @@ export default async function SuppliersPage() {
           Track companies you buy from, enter purchase bills, and record supplier payments.
         </p>
       </div>
+      {isDesktopMode() && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          <strong>Offline vs. Wi-Fi:</strong> Suppliers, purchase bills, bill photos, and supplier ledgers work <strong>100% offline</strong>. Only the <strong>AI Physical Bill Scanner</strong> requires Wi-Fi / Internet.
+        </div>
+      )}
       <CustomersClient
         customers={[]}
         suppliers={data.suppliers}

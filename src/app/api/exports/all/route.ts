@@ -4,6 +4,7 @@ import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { exportResponse, isExportFormat } from "@/lib/exports/export-response";
 import { collectExport } from "@/lib/exports/full-export";
+import { shopLogoForPdf } from "@/lib/pdf/image-helper";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -35,5 +36,6 @@ export async function GET(request: NextRequest) {
       [tenant.id, ctx.user.id, JSON.stringify({ format })]
     )
   );
-  return exportResponse(sheets, format, tenant.slug, `${tenant.name} - Full Data Export`);
+  const logo = format === "pdf" ? await shopLogoForPdf(tenant.brand_config) : null;
+  return exportResponse(sheets, format, tenant.slug, `${tenant.name} - Full Data Export`, logo);
 }

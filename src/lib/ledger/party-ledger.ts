@@ -191,12 +191,13 @@ export async function loadPartyLedger(
         invoice_number: string | null;
         invoice_type: string;
         grand_total: string;
+        paid_amount: string;
         notes: string | null;
         created_at: string;
         actor_name: string | null;
         actor_login: string | null;
       }>(
-        `SELECT i.id, i.invoice_number, i.invoice_type, i.grand_total::text, i.notes, i.created_at,
+        `SELECT i.id, i.invoice_number, i.invoice_type, i.grand_total::text, i.paid_amount::text, i.notes, i.created_at,
                 p.full_name AS actor_name, COALESCE(p.username, p.email) AS actor_login
          FROM public.invoices i
          LEFT JOIN public.profiles p ON p.id = i.created_by
@@ -238,6 +239,7 @@ export async function loadPartyLedger(
          JOIN public.invoices i ON i.id = ip.invoice_id
          LEFT JOIN public.profiles p ON p.id = ip.recorded_by
          WHERE ip.tenant_id = $1 AND i.customer_id = $2 AND ip.amount > 0
+           AND i.status NOT IN ('draft', 'cancelled')
          ORDER BY ip.paid_at ASC`,
         [tenantId, partyId]
       ),
@@ -291,6 +293,27 @@ export async function loadPartyLedger(
         actorName: inv.actor_name ?? ov?.actor_name ?? null,
         actorLogin: inv.actor_login ?? ov?.actor_login ?? null,
       });
+      // Money handed back for a return cancels out the credit note it came with.
+      const refunded = isReturn ? Number(inv.paid_amount || 0) : 0;
+      if (refunded > 0) {
+        const refundNote = overrideMap.get(`payment:${inv.id}`);
+        rawRows.push({
+          key: `refund:${inv.id}`,
+          entryId: refundNote?.id ?? null,
+          sourceType: "payment",
+          sourceId: inv.id,
+          entryDate: refundNote?.entry_date ?? inv.created_at,
+          voucherNo: refundNote?.voucher_no || inv.invoice_number || "REFUND",
+          particulars: refundNote?.particulars || "Refund paid to customer",
+          debit: refunded,
+          credit: 0,
+          balance: 0,
+          extraFields: refundNote?.extra_fields ?? {},
+          items: [],
+          actorName: inv.actor_name ?? null,
+          actorLogin: inv.actor_login ?? null,
+        });
+      }
     }
 
     for (const pay of payRes.rows) {

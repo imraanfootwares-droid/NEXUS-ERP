@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Building2, Check, CheckCircle2, Download, Eye, FileText, Globe, KeyRound, Landmark, Layers, LayoutGrid, Network, Package, Pencil, Plus, Receipt, RefreshCw, SlidersHorizontal, Trash2, Upload, User } from "lucide-react";
 import { DataExportCard } from "@/components/ui/data-export-card";
+import { DesktopBackupPanel } from "@/components/licensing/desktop-backup-panel";
 import { VisualProductBuilder } from "@/components/settings/visual-product-builder";
 import { Paged } from "@/components/ui/pagination";
 import { toast } from "sonner";
@@ -900,6 +901,7 @@ export function SettingsHubClient({
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.target.value = "";
                         if (f) handleLogoUpload(f);
                       }}
                     />
@@ -3015,6 +3017,7 @@ export function SettingsHubClient({
             )}
           </CardHeader>
           <CardContent className="space-y-3">
+            <DesktopBackupPanel />
             <DataExportCard endpoint="/api/exports/all" title="Export All Business Data" />
             {backups.length === 0 ? (
               <p className="text-xs text-slate-500">No backups recorded yet.</p>

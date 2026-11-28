@@ -13,6 +13,7 @@ export const metadata: Metadata = {
   description:
     "All-in-one GST billing, size/colour stock matrix, factory-to-shop transfers, and live WhatsApp storefront for Indian manufacturing & retail.",
   manifest: "/manifest.json",
+  icons: { icon: [{ url: "/icon.svg", type: "image/svg+xml" }], apple: "/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {

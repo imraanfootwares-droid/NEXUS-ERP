@@ -5,6 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import { Form, Select } from "@/components/ui/primitives";
+import { ActivationKeyLink } from "@/components/licensing/activation-key-link";
+import { ConsentCheckbox } from "@/components/legal/consent-checkbox";
+import { LEGAL_VERSION, isLegalReady } from "@/lib/legal/operator";
 import { AuthField, AuthSplitLayout, Spinner } from "@/components/auth/auth-split-layout";
 import { VERTICAL_PRESETS } from "@/lib/catalog/verticals";
 import type { VerticalKey } from "@/types/database";
@@ -24,12 +27,16 @@ function SignUpView() {
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [agreed, setAgreed] = useState(false);
 
   const [form, setForm] = useState({
     businessName: "",
     verticalKey: (requestedVertical in VERTICAL_PRESETS ? requestedVertical : "footwear") as VerticalKey,
     fullName: "",
     email: "",
+    phone: "",
+    gstin: "",
+    address: "",
     password: "",
     confirmPassword: "",
   });
@@ -53,6 +60,11 @@ function SignUpView() {
       return;
     }
 
+    if (isLegalReady() && !agreed) {
+      setError("Please accept the terms to continue.");
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch("/api/auth/signup", {
@@ -63,7 +75,11 @@ function SignUpView() {
           verticalKey: form.verticalKey,
           fullName: form.fullName,
           email: form.email,
+          phone: form.phone,
+          gstin: form.gstin || undefined,
+          address: form.address,
           password: form.password,
+          acceptedTerms: agreed ? LEGAL_VERSION : undefined,
         }),
       });
       const data = await res.json();
@@ -101,7 +117,7 @@ function SignUpView() {
       backLabel="Back to home"
       footerLinks={[
         { label: "Sign In", href: "/login" },
-        { label: "Live Storefront", href: "/s/imraan-footwear" },
+        { label: "Terms & Privacy", href: "/legal" },
         { label: "Home", href: "/" },
       ]}
     >
@@ -164,6 +180,36 @@ function SignUpView() {
 
         <div className="as-row">
           <AuthField
+            label="Phone / WhatsApp (for KYC)"
+            type="tel"
+            name="phone"
+            autoComplete="tel"
+            value={form.phone}
+            onChange={handleChange}
+            placeholder="eg. +91 98765 43210"
+            required
+          />
+          <AuthField
+            label="GSTIN / PAN / Reg. No."
+            optional="(optional)"
+            name="gstin"
+            value={form.gstin}
+            onChange={handleChange}
+            placeholder="eg. 27ABCDE1234F1Z5"
+          />
+        </div>
+
+        <AuthField
+          label="Business Address / City (for KYC)"
+          name="address"
+          value={form.address}
+          onChange={handleChange}
+          placeholder="eg. Shop 14, MG Road, Pune"
+          required
+        />
+
+        <div className="as-row">
+          <AuthField
             label="Password"
             name="password"
             autoComplete="new-password"
@@ -189,6 +235,8 @@ function SignUpView() {
           />
         </div>
 
+        {isLegalReady() ? <ConsentCheckbox checked={agreed} onChange={setAgreed} tone="dark" /> : null}
+
         <button type="submit" disabled={loading} className="as-btn as-btn--primary" style={{ marginTop: 8 }}>
           {loading ? (
             <>
@@ -198,6 +246,9 @@ function SignUpView() {
             "Sign Up"
           )}
         </button>
+        <div style={{ textAlign: "center", marginTop: 10 }}>
+          <ActivationKeyLink />
+        </div>
 
         <div className="as-alt">
           <Link href="/login" className="as-btn as-btn--ghost as-btn--stacked">

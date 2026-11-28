@@ -223,15 +223,25 @@ input[type="number"] {
   @page {
     margin: 6mm;
   }
+  /* Bills keep their colours: a dark heading must not print as white on white. */
+  .print-doc,
+  .print-doc * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* Long bills must flow onto further pages instead of being cut off. */
+  .print-doc { overflow: visible !important; box-shadow: none !important; }
+  .print-doc thead { display: table-header-group; }
+  .print-doc tr { break-inside: avoid; }
   .print-80mm {
-    width: 76mm !important;
     margin: 0 auto !important;
     font-size: 11px !important;
+    border: 0 !important;
   }
   .print-58mm {
-    width: 54mm !important;
     margin: 0 auto !important;
     font-size: 10px !important;
+    border: 0 !important;
   }
 }
 

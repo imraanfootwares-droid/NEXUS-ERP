@@ -3,16 +3,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Building2, Inbox, KeyRound, ShieldBan, LayoutDashboard, Network, Search, Server } from "lucide-react";
+import { Building2, Inbox, LayoutDashboard, Network, Search, Server, Settings } from "lucide-react";
 
 const SEARCH_ITEMS = [
-  { label: "Overview", desc: "Control plane & telemetry", href: "/platform", icon: LayoutDashboard },
-  { label: "Organisation Map", desc: "Visual editor for branches & people", href: "/platform/organisation", icon: Network },
-  { label: "Tenants", desc: "Manage businesses, tiers & quotas", href: "/platform/tenants", icon: Building2 },
-  { label: "Access Control", desc: "Block or unblock unpaid businesses and people", href: "/platform/access", icon: ShieldBan },
+  { label: "Dashboard", desc: "Today at a glance and password requests", href: "/platform", icon: LayoutDashboard },
+  { label: "Customers", desc: "Approve, plan, people, passwords, block, renewal and payments", href: "/platform/tenants", icon: Building2 },
+  { label: "Branches & staff", desc: "Add a branch or a person to a business", href: "/platform/organisation", icon: Network },
   { label: "Enquiries", desc: "Demo and pricing requests from the website", href: "/platform/enquiries", icon: Inbox },
-  { label: "Roles, Tiers & HSN", desc: "Promote or demote people, roles & GST codes", href: "/platform/permissions", icon: KeyRound },
-  { label: "Infrastructure & VPS", desc: "Database, S3 & deployment health", href: "/platform/infrastructure", icon: Server },
+  { label: "Settings", desc: "Your contact details, block history and GST codes", href: "/platform/settings", icon: Settings },
+  { label: "Infrastructure & backups", desc: "Database, storage and backups", href: "/platform/infrastructure", icon: Server },
 ];
 
 export function PlatformQuickSearch() {
@@ -91,7 +90,7 @@ export function PlatformQuickSearch() {
                       setOpen(false);
                     }
                   }}
-                  placeholder="Jump to a section (Overview, Organisation, Tenants…)"
+                  placeholder="Jump to a section"
                   className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
                 />
                 <button

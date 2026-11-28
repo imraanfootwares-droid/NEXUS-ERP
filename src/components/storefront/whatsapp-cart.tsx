@@ -781,6 +781,10 @@ export function StorefrontClient({
           <p className="py-6 text-center text-xs text-slate-500">Your inquiry cart is empty.</p>
         ) : (
           <Form onSubmit={handleSubmitEnquiry} className="space-y-3">
+            <p className="text-[11px] text-slate-500">
+              Your details are sent to this shop so it can answer you.{" "}
+              <a href="/legal/privacy" target="_blank" rel="noreferrer" className="underline">Privacy</a>
+            </p>
             {cart.map((c, idx) => (
               <div
                 key={c.variantId}

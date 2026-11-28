@@ -32,7 +32,7 @@ export default async function CustomersPage({
       const customersRes = await client.query<CustomerRow & { total_spent: string; oldest_due_days: number }>(
         `WITH inv_stats AS (
            SELECT customer_id,
-                  COALESCE(SUM(grand_total) FILTER (WHERE invoice_type = 'sale'), 0) AS total_spent,
+                  COALESCE(SUM(CASE WHEN invoice_type = 'return_credit_note' THEN -grand_total ELSE grand_total END), 0) AS total_spent,
                   MIN(created_at) FILTER (WHERE due_amount > 0) AS oldest_due_at
            FROM public.invoices
            WHERE tenant_id = $1 AND customer_id IS NOT NULL AND status NOT IN ('draft','cancelled')
@@ -47,7 +47,7 @@ export default async function CustomersPage({
          LEFT JOIN inv_stats s ON s.customer_id = c.id
          WHERE c.tenant_id = $1 AND c.is_active = true
          ORDER BY c.current_due DESC, c.name ASC
-         LIMIT 500`,
+         LIMIT 200000`,
         [ctx.tenant!.id]
       );
       return { customers: customersRes.rows };

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withPlatformTx } from "@/lib/db";
+import { formatSupportContactSummary, getPlatformSupportConfig } from "@/lib/platform/support-config";
 
 const inputSchema = z.object({
   target: z.enum(["business", "user"]),
@@ -21,6 +22,11 @@ export async function setAccessBlockAction(input: z.input<typeof inputSchema>) {
     throw new Error("Platform Super Admin access required.");
   }
   const data = inputSchema.parse(input);
+  const fallbackContact =
+    data.blocked && !data.contact?.trim()
+      ? formatSupportContactSummary(await getPlatformSupportConfig())
+      : null;
+  const effectiveContact = data.blocked ? data.contact?.trim() || fallbackContact || null : null;
 
   await withPlatformTx(async (client) => {
     let tenantId: string;
@@ -58,7 +64,7 @@ export async function setAccessBlockAction(input: z.input<typeof inputSchema>) {
         data.blocked,
         data.blocked ? data.message || null : null,
         data.blocked ? data.amountDue ?? null : null,
-        data.blocked ? data.contact || null : null,
+        effectiveContact,
         ctx.user.id,
       ]
     );
@@ -82,6 +88,6 @@ export async function setAccessBlockAction(input: z.input<typeof inputSchema>) {
     );
   });
 
-  revalidatePath("/platform/access");
+  revalidatePath("/platform", "layout");
   revalidatePath("/dashboard", "layout");
 }

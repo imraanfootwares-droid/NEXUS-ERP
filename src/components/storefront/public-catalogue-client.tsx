@@ -510,6 +510,10 @@ export function PublicCatalogueClient({
           </div>
         ) : (
           <Form onSubmit={handleSubmit} className="space-y-3">
+            <p className="text-[11px] text-slate-500">
+              Your details are sent to this shop so it can answer you.{" "}
+              <a href="/legal/privacy" target="_blank" rel="noreferrer" className="underline">Privacy</a>
+            </p>
             {cart.length > 0 && (
               <div className="max-h-40 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">

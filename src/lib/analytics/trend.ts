@@ -42,23 +42,26 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function trendBucketsSql(scoped: boolean, branchScoped = false): string {
   return `/* trend_buckets */
     WITH base AS (
-      SELECT (created_at AT TIME ZONE 'Asia/Kolkata') AS ts, grand_total, due_amount
+      SELECT (created_at AT TIME ZONE 'Asia/Kolkata') AS ts,
+             CASE WHEN invoice_type = 'return_credit_note' THEN -grand_total ELSE grand_total END AS net_total,
+             CASE WHEN invoice_type = 'return_credit_note' THEN 0 ELSE due_amount END AS net_due,
+             CASE WHEN invoice_type = 'sale' THEN 1 ELSE 0 END AS is_sale
       FROM public.invoices
-      WHERE status NOT IN ('draft','cancelled') AND invoice_type = 'sale'
+      WHERE status NOT IN ('draft','cancelled') AND invoice_type IN ('sale', 'return_credit_note')
         AND created_at >= now() - interval '37 months'
         ${scoped ? "AND tenant_id = $1" : ""}
         ${branchScoped ? "AND branch_id = ANY($2::uuid[])" : ""}
     )
     SELECT grain, TO_CHAR(bucket, 'YYYY-MM-DD') AS bucket,
-           SUM(grand_total)::text AS total, SUM(due_amount)::text AS due, COUNT(*)::text AS bills
+           GREATEST(0, SUM(net_total))::text AS total, SUM(net_due)::text AS due, SUM(is_sale)::text AS bills
     FROM (
-      SELECT 'day' AS grain, date_trunc('day', ts) AS bucket, grand_total, due_amount
+      SELECT 'day' AS grain, date_trunc('day', ts) AS bucket, net_total, net_due, is_sale
         FROM base WHERE ts >= (now() AT TIME ZONE 'Asia/Kolkata') - interval '${DAY_COLUMNS} days'
       UNION ALL
-      SELECT 'week', date_trunc('week', ts), grand_total, due_amount
+      SELECT 'week', date_trunc('week', ts), net_total, net_due, is_sale
         FROM base WHERE ts >= (now() AT TIME ZONE 'Asia/Kolkata') - interval '${WEEK_COLUMNS + 1} weeks'
       UNION ALL
-      SELECT 'month', date_trunc('month', ts), grand_total, due_amount FROM base
+      SELECT 'month', date_trunc('month', ts), net_total, net_due, is_sale FROM base
     ) buckets
     GROUP BY grain, bucket`;
 }

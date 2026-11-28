@@ -1,0 +1,22 @@
+name = "nexus-erp-license-server"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Daily cron at 04:00 UTC to auto-flag shops past due_date + 2-day grace and notify Super Admin
+[triggers]
+crons = ["0 4 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nexus-erp-licenses"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "nexus-erp-desktop-backups"
+
+# Configure secrets with `wrangler secret put`:
+#   wrangler secret put LICENSE_PRIVATE_KEY_PEM
+#   wrangler secret put SUPER_ADMIN_API_KEY
+#   wrangler secret put SUPER_ADMIN_WEBHOOK_URL   (optional: Slack/Telegram/Discord/Email webhook)

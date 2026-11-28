@@ -2,7 +2,7 @@
 
 Built on **Next.js 16 (App Router + TypeScript)**, **Neon PostgreSQL (pure Postgres with strict FORCE RLS & ACID RPCs)**, and **Cloudflare R2 (two-bucket public/private S3 storage)** — with zero vendor lock-in for seamless transition to a self-hosted **Linux VPS (Docker + Caddy + Postgres/MinIO)**.
 
-## 1. 5-Minute Setup (Vercel + Neon + Cloudflare R2)
+## 1. 5-Minute Setup (Cloudflare Workers + R2, Neon database)
 
 1. **Copy environment variables**:
    ```bash
@@ -27,8 +27,20 @@ Built on **Next.js 16 (App Router + TypeScript)**, **Neon PostgreSQL (pure Postg
    npm run dev
    ```
 
-4. **Custom Client Domains on Vercel**:
-   - Add the client's `.in` / `.co.in` domain in **Vercel Project Settings → Domains**, set the client's DNS `CNAME` to `cname.vercel-dns.com`, and save `custom_domain` on the tenant in `/platform/tenants/[id]`.
+4. **Release to Cloudflare** (pages, APIs and the scheduled backup all run in one Worker):
+   ```bash
+   npx cf auth login     # once
+   npm run deploy        # applies db/migrations to the live database, then deploys
+   ```
+   Live address: `https://app.erp-nexus.workers.dev`. Secrets are stored on the Worker
+   (Cloudflare dashboard → Workers & Pages → app → Settings → Variables and Secrets), including
+   `NEXUS_LICENSE_PRIVATE_KEY` for Windows app activation. The backup schedule is in
+   `cloudflare.config.ts`.
+
+5. **Custom client domains**:
+   - Add the client's domain under Workers & Pages → app → Settings → Domains & Routes (the domain
+     must be in your Cloudflare account), then save `custom_domain` on the customer's
+     **Limits & Domain** tab.
 
 ## 2. Running ACID & RLS Integration Tests
 

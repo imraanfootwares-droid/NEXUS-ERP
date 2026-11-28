@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileSpreadsheet,
+  FileText,
   Globe,
   Inbox,
   Info,
@@ -41,6 +42,7 @@ import { AccessBlockedScreen } from "@/components/access/access-blocked-screen";
 import { canAccess } from "@/lib/auth/access";
 import { getPageGuide } from "@/lib/help/page-guides";
 import { fetchAccessStatus, readCachedBlock, writeCachedBlock } from "@/lib/offline/access-block";
+import { canReachServer } from "@/lib/offline/connectivity";
 import type { PermissionKey } from "@/lib/constants/saas";
 import {
   clearCatalogCacheOnLogout,
@@ -177,7 +179,7 @@ export function ErpShell({
         if (!active) return;
         setOutbox(entries);
         // Sends anything held during a block or an offline period.
-        if (navigator.onLine && entries.some((e) => e.status === "pending") && !readCachedBlock(tenant.id, ctx.user.id)) {
+        if (canReachServer() && entries.some((e) => e.status === "pending") && !readCachedBlock(tenant.id, ctx.user.id)) {
           void triggerSync();
         }
       })
@@ -187,7 +189,7 @@ export function ErpShell({
       setOnline(true);
       triggerSync();
     };
-    const onOffline = () => setOnline(false);
+    const onOffline = () => setOnline(canReachServer());
 
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -205,7 +207,7 @@ export function ErpShell({
     let active = true;
     // The server just verified accessBlock during SSR; persist it without firing an extra mount API call.
     const cached = readCachedBlock(tenant.id, ctx.user.id);
-    if (navigator.onLine) {
+    if (canReachServer()) {
       writeCachedBlock(tenant.id, ctx.user.id, ctx.accessBlock ?? null);
       setLiveBlock(ctx.accessBlock ?? null);
       if (cached && !ctx.accessBlock) void triggerSync();
@@ -216,7 +218,7 @@ export function ErpShell({
     // Rare checks (30m) let Neon Postgres scale to zero when idle; every save still enforces blocks server-side.
     let lastCheck = Date.now();
     const check = async () => {
-      if (!navigator.onLine || document.visibilityState !== "visible") return;
+      if (!canReachServer() || document.visibilityState !== "visible") return;
       if (Date.now() - lastCheck < 25 * 60_000) return;
       lastCheck = Date.now();
       const status = await fetchAccessStatus();
@@ -305,7 +307,8 @@ export function ErpShell({
       items: [
         { href: "/dashboard/customers", label: "Customers", icon: <Users className="h-4 w-4" />, permission: "customers.view" },
         { href: "/dashboard/enquiries", label: "Enquiries", icon: <Inbox className="h-4 w-4" />, permission: "enquiries.view" },
-        { href: "/dashboard/storefront", label: "Website & Catalogue", icon: <Globe className="h-4 w-4" />, permission: "catalogue.export" },
+        { href: "/dashboard/storefront", label: "Website", icon: <Globe className="h-4 w-4" />, permission: "website.manage" },
+        { href: "/dashboard/catalogue", label: "PDF Catalogue", icon: <FileText className="h-4 w-4" />, permission: "catalogue.export" },
       ],
     },
     {

@@ -1,5 +1,6 @@
 import { getBranchScope } from "@/lib/auth/active-branch";
 import { PosTerminal, type PosVariantItem } from "@/components/billing/pos-terminal";
+import { lineDiscountsWithoutBillDiscount } from "@/lib/billing/bill-math";
 import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
@@ -39,7 +40,7 @@ export default async function PosNewBillPage({
           ? client.query<PosVariantItem & { primary_image_key: string | null }>(
               `SELECT pv.id AS variant_id, p.id AS product_id, p.name AS product_name, p.model_code,
                       p.primary_image_key,
-                      pv.sku, pv.barcode, p.hsn_code, p.gst_rate, pv.attributes,
+                      pv.sku, pv.barcode, p.hsn_code, p.gst_rate, p.uom, pv.attributes,
                       pv.selling_price, pv.wholesale_price, pv.mrp,
                       COALESCE(bs.quantity, 0) AS stock_qty
                FROM public.product_variants pv
@@ -47,7 +48,7 @@ export default async function PosNewBillPage({
                LEFT JOIN public.branch_stock bs ON bs.variant_id = pv.id AND bs.branch_id = $2
                WHERE pv.tenant_id = $1 AND pv.is_active = true AND p.is_active = true
                ORDER BY p.name, pv.sku
-               LIMIT 250`,
+               LIMIT 200000`,
               [ctx.tenant!.id, defaultBranchId]
             )
           : Promise.resolve({ rows: [] as Array<PosVariantItem & { primary_image_key: string | null }> }),
@@ -94,9 +95,37 @@ export default async function PosNewBillPage({
         if (dInv.rows.length > 0) {
           const row = dInv.rows[0];
           const dItems = await client.query(
-            "SELECT * FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY id ASC",
+            `SELECT ii.*, p.gst_rate AS product_gst_rate
+             FROM public.invoice_items ii
+             LEFT JOIN public.product_variants pv ON pv.id = ii.variant_id
+             LEFT JOIN public.products p ON p.id = pv.product_id
+             WHERE ii.invoice_id = $1 AND ii.tenant_id = $2
+             ORDER BY ii.line_no NULLS LAST, ii.id`,
             [targetInvoiceId, ctx.tenant!.id]
           );
+          // The bill's customer must be on the screen even when the shop has many customers.
+          if (crmEnabled && row.customer_id && !custRes.rows.some((c) => c.id === row.customer_id)) {
+            const own = await client.query<CustomerRow>(
+              `SELECT id, tenant_id, name, phone, email, gstin, state_code, address, customer_type,
+                      default_discount_pct, credit_limit, credit_days, current_due, credit_balance, is_active, updated_at
+               FROM public.customers WHERE id = $1 AND tenant_id = $2`,
+              [row.customer_id, ctx.tenant!.id]
+            );
+            custRes.rows.push(...own.rows);
+          }
+          const discountType = (row.discount_type as "percent" | "flat" | null) ?? null;
+          // Saved line discounts include the bill discount; separate them again.
+          const ownDiscounts = lineDiscountsWithoutBillDiscount(
+            dItems.rows.map((it) => ({
+              qty: Number(it.qty),
+              unit_price: Number(it.unit_price),
+              discount_amount: Number(it.discount_amount),
+            })),
+            discountType,
+            Number(row.discount_value || 0)
+          );
+          // A bill saved without tax has no rates to keep: use each product's own.
+          const untaxed = row.invoice_type === "estimate_bill_of_supply" || row.tax_mode === "none";
           const dPays = await client.query<{ mode: string; amount: string }>(
             "SELECT mode, amount::text FROM public.invoice_payments WHERE invoice_id = $1 AND tenant_id = $2",
             [targetInvoiceId, ctx.tenant!.id]
@@ -110,12 +139,12 @@ export default async function PosNewBillPage({
             customer_snapshot: row.customer_snapshot ?? null,
             invoice_type: row.invoice_type,
             tax_mode: row.tax_mode,
-            discount_type: (row.discount_type as "percent" | "flat" | null) ?? null,
+            discount_type: discountType,
             discount_value: Number(row.discount_value || 0),
             credit_redeemed: Number(row.credit_redeemed || 0),
             eway_bill_no: (row.eway_bill_no as string | null) ?? "",
             payments: dPays.rows.map((p) => ({ mode: p.mode, amount: Number(p.amount || 0) })),
-            items: dItems.rows.map((it) => ({
+            items: dItems.rows.map((it, index) => ({
               key: it.id,
               variant_id: it.variant_id,
               product_name: it.product_name,
@@ -123,9 +152,9 @@ export default async function PosNewBillPage({
               hsn_code: it.hsn_code,
               qty: Number(it.qty),
               unit_price: Number(it.unit_price),
-              line_discount_amount: Number(it.discount_amount),
-              fallback_gst_rate: Number(it.gst_rate),
-              custom_gst: true,
+              line_discount_amount: ownDiscounts[index],
+              fallback_gst_rate: untaxed ? Number(it.product_gst_rate ?? 5) : Number(it.gst_rate),
+              custom_gst: !untaxed,
             })),
           };
         }

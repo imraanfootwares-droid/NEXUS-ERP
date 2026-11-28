@@ -5,18 +5,16 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { PlatformLogoutButton } from "@/app/platform/_client";
-import { Building2, ChevronRight, Inbox, KeyRound, Menu, ShieldBan, X, LayoutDashboard, Network, Server } from "lucide-react";
+import { Building2, ChevronRight, Inbox, Menu, X, LayoutDashboard, Network, Server, Settings } from "lucide-react";
 
 const MAIN_NAV = [
   { href: "/platform", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/platform/organisation", label: "Organisation", icon: Network },
-  { href: "/platform/tenants", label: "Tenants", icon: Building2 },
+  { href: "/platform/tenants", label: "Customers", icon: Building2 },
   { href: "/platform/enquiries", label: "Enquiries", icon: Inbox },
 ];
 
 const MANAGEMENT_NAV = [
-  { href: "/platform/permissions", label: "Roles, Tiers & HSN", icon: KeyRound },
-  { href: "/platform/access", label: "Access Control", icon: ShieldBan },
+  { href: "/platform/settings", label: "Settings", icon: Settings },
   { href: "/platform/infrastructure", label: "Infrastructure", icon: Server },
 ];
 
@@ -26,15 +24,13 @@ export function PlatformBreadcrumb() {
     pathname === "/platform"
       ? "Overview"
       : pathname.startsWith("/platform/organisation")
-      ? "Organisation"
+      ? "Customers · Branches & staff"
       : pathname.startsWith("/platform/tenants")
-      ? "Tenants"
-      : pathname.startsWith("/platform/access")
-      ? "Access Control"
+      ? "Customers"
       : pathname.startsWith("/platform/enquiries")
       ? "Enquiries"
-      : pathname.startsWith("/platform/permissions")
-      ? "Roles, Tiers & HSN"
+      : pathname.startsWith("/platform/settings")
+      ? "Settings"
       : pathname.startsWith("/platform/infrastructure")
       ? "Infrastructure"
       : "Overview";
@@ -54,7 +50,11 @@ export function PlatformSidebarNav() {
   const pathname = usePathname();
 
   const isActive = (href: string) =>
-    href === "/platform" ? pathname === "/platform" : pathname.startsWith(href);
+    href === "/platform"
+      ? pathname === "/platform"
+      : pathname.startsWith(href) ||
+        // Branches & staff is opened from a customer.
+        (href === "/platform/tenants" && pathname.startsWith("/platform/organisation"));
 
   const renderGroup = (title: string, items: typeof MAIN_NAV) => (
     <div>

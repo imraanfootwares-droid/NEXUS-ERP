@@ -98,7 +98,7 @@ Go to **GST & Reports**:
 | **All business data** | **System Settings → Backups → Export All Business Data** | Excel, CSV or PDF |
 
 - **Excel or CSV** has complete data. Use these for safekeeping.
-- **PDF** is a readable summary, limited to 300 rows and 7 columns per table.
+- **PDF** is a readable summary, limited to 7 columns and 300 rows per table (1,000 in the Windows app).
 - Files save to your computer or phone's **Downloads** folder.
 
 ## Automatic backups

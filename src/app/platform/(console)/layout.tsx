@@ -1,4 +1,5 @@
 import React from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Network } from "lucide-react";
@@ -10,6 +11,13 @@ import {
   PlatformMobileMenu,
   PlatformSidebarNav,
 } from "@/app/platform/_sidebar-nav";
+
+export const metadata: Metadata = {
+  title: "Nexus ERP — Super Admin",
+  // "Add to Home Screen" on a phone opens the Super Admin, not the shop dashboard.
+  manifest: "/platform.webmanifest",
+  appleWebApp: { capable: true, title: "Nexus Admin" },
+};
 
 export default async function PlatformLayout({ children }: { children: React.ReactNode }) {
   const ctx = await getServerSessionContext("platform");

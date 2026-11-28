@@ -10,6 +10,7 @@ import {
   diffInvoiceSnapshots,
   diffPurchaseSnapshots,
   diffLedgerEntrySnapshots,
+  reconcilePayments,
   recordBillRevision,
   type InvoiceItemSnapshot,
   type InvoicePaymentSnapshot,
@@ -22,6 +23,10 @@ import {
 } from "@/lib/billing/revisions";
 import { withTenantTx } from "@/lib/db";
 import { moveItemToTrash } from "@/lib/trash/service";
+import { historyLimit } from "@/lib/limits";
+
+const toIso = (value: unknown): string | null =>
+  value ? (value instanceof Date ? value.toISOString() : String(value)) : null;
 
 async function loadInvoiceSnapshot(
   client: PoolClient,
@@ -36,15 +41,16 @@ async function loadInvoiceSnapshot(
   if (!inv) return null;
 
   const itemsRes = await client.query(
-    "SELECT * FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY id ASC",
+    "SELECT * FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY line_no NULLS LAST, id",
     [invoiceId, tenantId]
   );
   const payRes = await client.query(
-    "SELECT mode, amount, reference_no FROM public.invoice_payments WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY paid_at ASC",
+    "SELECT mode, amount, reference_no, paid_at FROM public.invoice_payments WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY paid_at ASC",
     [invoiceId, tenantId]
   );
 
   return {
+    created_at: toIso(inv.created_at),
     id: inv.id,
     branch_id: inv.branch_id,
     invoice_number: inv.invoice_number,
@@ -69,7 +75,10 @@ async function loadInvoiceSnapshot(
     status: inv.status,
     eway_bill_no: inv.eway_bill_no ?? null,
     notes: inv.notes ?? null,
+    template_id: inv.template_id ?? null,
     items: itemsRes.rows.map((it): InvoiceItemSnapshot => ({
+      variant_attributes: it.variant_attributes ?? {},
+      cost_price_snapshot: Number(it.cost_price_snapshot || 0),
       variant_id: it.variant_id ?? null,
       product_name: it.product_name,
       sku: it.sku ?? null,
@@ -88,8 +97,23 @@ async function loadInvoiceSnapshot(
       mode: p.mode,
       amount: Number(p.amount || 0),
       reference_no: p.reference_no ?? null,
+      paid_at: toIso(p.paid_at),
     })),
   };
+}
+
+/** What a bill currently holds out of stock, per variant (survives delete and restore). */
+async function stockHeldByBill(client: PoolClient, tenantId: string, invoiceId: string) {
+  const res = await client.query<{ variant_id: string; held: string }>(
+    `SELECT variant_id, (-SUM(change_qty))::text AS held
+     FROM public.stock_ledger
+     WHERE tenant_id = $1 AND ref_type IN ('invoice', 'invoice_delete') AND ref_id = $2
+     GROUP BY variant_id
+     HAVING SUM(change_qty) < 0
+     ORDER BY variant_id ASC`,
+    [tenantId, invoiceId]
+  );
+  return new Map(res.rows.map((r) => [r.variant_id, Number(r.held)]));
 }
 
 async function applyInvoiceSnapshotUpdate(
@@ -148,13 +172,15 @@ async function applyInvoiceSnapshotUpdate(
     for (const cid of custIds) {
       await client.query("SELECT id FROM public.customers WHERE id = $1 AND tenant_id = $2 FOR UPDATE", [cid, tenantId]);
     }
+    const sameCustomer = Boolean(before.customer_id) && before.customer_id === finalAfter.customer_id;
     if (before.customer_id) {
+      // For the same customer only the change in the bill moves the balance.
       await client.query(
         `UPDATE public.customers
-         SET current_due = GREATEST(0, current_due - $1),
-             credit_balance = credit_balance + $2
-         WHERE id = $3 AND tenant_id = $4`,
-        [before.due_amount, before.credit_redeemed, before.customer_id, tenantId]
+         SET current_due = GREATEST(0, current_due - $1::numeric + $2::numeric),
+             credit_balance = credit_balance + $3
+         WHERE id = $4 AND tenant_id = $5`,
+        [before.due_amount, sameCustomer ? finalAfter.due_amount : 0, before.credit_redeemed, before.customer_id, tenantId]
       );
     }
     if (finalAfter.customer_id) {
@@ -171,35 +197,43 @@ async function applyInvoiceSnapshotUpdate(
          SET current_due = current_due + $1,
              credit_balance = GREATEST(0, credit_balance - $2)
          WHERE id = $3 AND tenant_id = $4`,
-        [finalAfter.due_amount, finalAfter.credit_redeemed, finalAfter.customer_id, tenantId]
+        [sameCustomer ? 0 : finalAfter.due_amount, finalAfter.credit_redeemed, finalAfter.customer_id, tenantId]
       );
     }
   }
 
-  // 2. Apply net stock deltas per variant_id (only for finalized sale bills when stock tracking is active)
-  // Note: estimate_bill_of_supply (Normal Bill) does not deduct stock in create_invoice_atomic.
+  // 2. Make the stock taken out by this bill match its items. GST and Normal bills
+  // both take goods; a bill that never touched stock is left alone.
   let hasOversold = false;
   if (before.status !== "draft" && stockFeatureEnabled) {
-    const beforeStockItems = before.invoice_type === "estimate_bill_of_supply" ? [] : before.items;
-    const afterStockItems = finalAfter.invoice_type === "estimate_bill_of_supply" ? [] : finalAfter.items;
-    const deltas = computeVariantStockDeltas(beforeStockItems, afterStockItems, "sale");
-    for (const { variantId, delta } of deltas) {
-      const balRes = await client.query<{ bal: string }>(
-        "SELECT public.apply_stock_delta($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)::text AS bal",
-        [
-          tenantId,
-          before.branch_id,
-          variantId,
-          delta,
-          delta > 0 ? "return" : "sale",
-          "invoice",
-          before.id,
-          actorId,
-          allowNegativeStock || delta > 0,
-          `${action === "reverted" ? "Reverted" : "Edited"} bill ${before.invoice_number || ""}`.trim(),
-        ]
-      );
-      if (Number(balRes.rows[0]?.bal ?? 0) < 0) hasOversold = true;
+    const held = await stockHeldByBill(client, tenantId, before.id);
+    const tracked = held.size > 0 || !before.items.some((it) => it.variant_id);
+    if (tracked) {
+      const wanted = new Map<string, number>();
+      for (const it of finalAfter.items) {
+        if (it.variant_id) wanted.set(it.variant_id, (wanted.get(it.variant_id) ?? 0) + Number(it.qty || 0));
+      }
+      const variantIds = Array.from(new Set([...held.keys(), ...wanted.keys()])).sort();
+      for (const variantId of variantIds) {
+        const delta = Number(((held.get(variantId) ?? 0) - (wanted.get(variantId) ?? 0)).toFixed(3));
+        if (delta === 0) continue;
+        const balRes = await client.query<{ bal: string }>(
+          "SELECT public.apply_stock_delta($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)::text AS bal",
+          [
+            tenantId,
+            before.branch_id,
+            variantId,
+            delta,
+            delta > 0 ? "return" : "sale",
+            "invoice",
+            before.id,
+            actorId,
+            allowNegativeStock || delta > 0,
+            `${action === "reverted" ? "Reverted" : "Edited"} bill ${before.invoice_number || ""}`.trim(),
+          ]
+        );
+        if (Number(balRes.rows[0]?.bal ?? 0) < 0) hasOversold = true;
+      }
     }
   }
 
@@ -258,22 +292,24 @@ async function applyInvoiceSnapshotUpdate(
     ]
   );
 
-  // 4. Replace invoice items
+  // 4. Replace invoice items. Goods already on the bill keep their cost and size.
   await client.query("DELETE FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2", [before.id, tenantId]);
-  for (const it of finalAfter.items) {
-    let avgCost = 0;
-    if (it.variant_id) {
+  const earlierItems = new Map(before.items.filter((it) => it.variant_id).map((it) => [it.variant_id as string, it]));
+  for (const [lineIndex, it] of finalAfter.items.entries()) {
+    const earlier = it.variant_id ? earlierItems.get(it.variant_id) : undefined;
+    let cost = it.cost_price_snapshot ?? earlier?.cost_price_snapshot;
+    if (cost === undefined && it.variant_id) {
       const cRes = await client.query<{ avg_cost: string }>(
         "SELECT avg_cost::text FROM public.product_variants WHERE id = $1 AND tenant_id = $2",
         [it.variant_id, tenantId]
       );
-      avgCost = Number(cRes.rows[0]?.avg_cost ?? 0);
+      cost = Number(cRes.rows[0]?.avg_cost ?? 0);
     }
     await client.query(
       `INSERT INTO public.invoice_items
          (tenant_id, invoice_id, variant_id, product_name, sku, hsn_code, qty, unit_price,
-          cost_price_snapshot, discount_amount, taxable_value, gst_rate, cgst, sgst, igst, line_total)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+          cost_price_snapshot, discount_amount, taxable_value, gst_rate, cgst, sgst, igst, line_total, variant_attributes, line_no)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18)`,
       [
         tenantId,
         before.id,
@@ -283,7 +319,7 @@ async function applyInvoiceSnapshotUpdate(
         it.hsn_code,
         it.qty,
         it.unit_price,
-        avgCost,
+        cost ?? 0,
         it.discount_amount,
         it.taxable_value,
         it.gst_rate,
@@ -291,6 +327,8 @@ async function applyInvoiceSnapshotUpdate(
         it.sgst,
         it.igst,
         it.line_total,
+        JSON.stringify(it.variant_attributes ?? earlier?.variant_attributes ?? {}),
+        lineIndex + 1,
       ]
     );
   }
@@ -298,12 +336,13 @@ async function applyInvoiceSnapshotUpdate(
   // 5. Replace payments for finalized bills
   if (before.status !== "draft") {
     await client.query("DELETE FROM public.invoice_payments WHERE invoice_id = $1 AND tenant_id = $2", [before.id, tenantId]);
-    for (const p of finalAfter.payments) {
+    const payments = action === "reverted" ? finalAfter.payments : reconcilePayments(before.payments, finalAfter.payments);
+    for (const p of payments) {
       if (Number(p.amount) > 0) {
         await client.query(
-          `INSERT INTO public.invoice_payments (tenant_id, invoice_id, mode, amount, reference_no, recorded_by)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [tenantId, before.id, p.mode, p.amount, p.reference_no ?? null, actorId]
+          `INSERT INTO public.invoice_payments (tenant_id, invoice_id, mode, amount, reference_no, recorded_by, paid_at)
+           VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()))`,
+          [tenantId, before.id, p.mode, p.amount, p.reference_no ?? null, actorId, p.paid_at ?? null]
         );
       }
     }
@@ -481,6 +520,10 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
       const before = await loadInvoiceSnapshot(client, ctx.tenant.id, invoiceId);
       if (!before) throw new Error("Bill not found.");
 
+      if (before.invoice_type === "return_credit_note") {
+        throw new Error("A return bill cannot be deleted. Make a new bill if the customer takes the goods again.");
+      }
+
       const childCn = await client.query(
         "SELECT 1 FROM public.invoices WHERE parent_invoice_id = $1 AND tenant_id = $2 LIMIT 1",
         [invoiceId, ctx.tenant.id]
@@ -490,7 +533,13 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
       }
 
       // Reverse customer due & credit if active finalized bill
+      let dueRemoved = 0;
       if (before.customer_id && before.status !== "draft" && before.status !== "cancelled") {
+        const owed = await client.query<{ current_due: string }>(
+          "SELECT current_due::text FROM public.customers WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+          [before.customer_id, ctx.tenant.id]
+        );
+        dueRemoved = Math.min(before.due_amount, Math.max(0, Number(owed.rows[0]?.current_due ?? 0)));
         await client.query(
           `UPDATE public.customers
            SET current_due = GREATEST(0, current_due - $1),
@@ -501,32 +550,22 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
       }
 
       // Put back net stock removed by this invoice (using stock_ledger as ground truth)
+      const stockRemoved: Array<{ variant_id: string; qty: number }> = [];
       if (before.status !== "draft" && before.status !== "cancelled") {
-        const slRes = await client.query<{ variant_id: string; net_removed: string }>(
-          `SELECT variant_id, (-SUM(change_qty))::text AS net_removed
-           FROM public.stock_ledger
-           WHERE tenant_id = $1 AND ref_type = 'invoice' AND ref_id = $2
-           GROUP BY variant_id
-           HAVING SUM(change_qty) < 0
-           ORDER BY variant_id ASC`,
-          [ctx.tenant.id, invoiceId]
-        );
-        for (const row of slRes.rows) {
-          const qtyBack = Number(row.net_removed || 0);
-          if (qtyBack > 0) {
-            await client.query(
-              "SELECT public.apply_stock_delta($1, $2, $3, $4, 'return', 'invoice_delete', $5, $6, true, NULL, $7)",
-              [
-                ctx.tenant.id,
-                before.branch_id,
-                row.variant_id,
-                qtyBack,
-                invoiceId,
-                ctx.user.id,
-                reason?.trim() || `Deleted bill ${before.invoice_number || ""}`,
-              ]
-            );
-          }
+        for (const [variantId, qtyBack] of await stockHeldByBill(client, ctx.tenant.id, invoiceId)) {
+          await client.query(
+            "SELECT public.apply_stock_delta($1, $2, $3, $4, 'return', 'invoice_delete', $5, $6, true, NULL, $7)",
+            [
+              ctx.tenant.id,
+              before.branch_id,
+              variantId,
+              qtyBack,
+              invoiceId,
+              ctx.user.id,
+              reason?.trim() || `Deleted bill ${before.invoice_number || ""}`,
+            ]
+          );
+          stockRemoved.push({ variant_id: variantId, qty: qtyBack });
         }
       }
 
@@ -557,7 +596,7 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
           title: before.invoice_number || "Draft Bill",
           subtitle: `${before.customer_snapshot?.name || "Walk-In Customer"} · ${(before.items ?? []).length} item(s)${reason?.trim() ? ` · ${reason.trim()}` : ""}`,
           amount: before.grand_total,
-          snapshot: before,
+          snapshot: { ...before, due_removed: dueRemoved, stock_removed: stockRemoved },
           deletedBy: ctx.user.id,
           deletedByName: ctx.user.full_name,
         });
@@ -601,6 +640,7 @@ async function loadPurchaseSnapshot(
   );
 
   return {
+    created_at: toIso(po.created_at),
     id: po.id,
     branch_id: po.branch_id,
     supplier_id: po.supplier_id,
@@ -872,6 +912,11 @@ export async function deletePurchaseOrderAction(purchaseId: string, reason?: str
 
       // Reverse supplier unpaid balance
       const unpaid = Math.max(0, before.total_amount - before.paid_amount);
+      const owed = await client.query<{ current_due: string }>(
+        "SELECT current_due::text FROM public.suppliers WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        [before.supplier_id, ctx.tenant.id]
+      );
+      const dueRemoved = Math.min(unpaid, Math.max(0, Number(owed.rows[0]?.current_due ?? 0)));
       if (unpaid > 0) {
         await client.query(
           "UPDATE public.suppliers SET current_due = GREATEST(0, current_due - $1) WHERE id = $2 AND tenant_id = $3",
@@ -904,7 +949,7 @@ export async function deletePurchaseOrderAction(purchaseId: string, reason?: str
           title: before.bill_number ? `Purchase Bill ${before.bill_number}` : "Supplier Purchase Bill",
           subtitle: `${(before.items ?? []).length} item(s) · Paid ₹${before.paid_amount.toLocaleString("en-IN")}${reason?.trim() ? ` · ${reason.trim()}` : ""}`,
           amount: before.total_amount,
-          snapshot: before,
+          snapshot: { ...before, due_removed: dueRemoved },
           deletedBy: ctx.user.id,
           deletedByName: ctx.user.full_name,
         });
@@ -1053,7 +1098,7 @@ export async function getRevisionHistoryAction(
          FROM public.bill_revisions
          WHERE tenant_id = $1 AND entity_type = $2 AND entity_id = $3
          ORDER BY version_no DESC
-         LIMIT 50`,
+         LIMIT ${historyLimit(50)}`,
         [tenantId, entityType, entityId]
       );
       return res.rows;
@@ -1084,7 +1129,7 @@ export async function getRecentActivityHistoryAction(
          FROM public.bill_revisions
          WHERE tenant_id = $1 AND entity_type = $2
          ORDER BY created_at DESC
-         LIMIT 60`,
+         LIMIT ${historyLimit(60, 500)}`,
         [tenantId, entityType]
       );
       return res.rows;

@@ -1,0 +1,112 @@
+{
+  "name": "nexus-erp-desktop",
+  "version": "1.6.0",
+  "description": "Nexus ERP \u2014 Offline Windows Desktop Application",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "pack:win": "electron-builder --win --x64"
+  },
+  "dependencies": {
+    "pg": "^8.14.1"
+  },
+  "devDependencies": {
+    "@embedded-postgres/windows-x64": "latest",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.nexuserp.desktop",
+    "productName": "Nexus ERP",
+    "asar": true,
+    "directories": {
+      "output": "../dist-desktop"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "updater.cjs",
+      "whatsapp.cjs",
+      "splash.html",
+      "icon.ico",
+      "icon.png",
+      "license-public.pem",
+      "update-public.pem",
+      "update-config.json",
+      "package.json",
+      "node_modules/pg/**/*",
+      "node_modules/pg-*/**/*",
+      "node_modules/postgres-*/**/*",
+      "node_modules/split2/**/*",
+      "node_modules/xtend/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../.next/standalone",
+        "to": "standalone",
+        "filter": [
+          "**/*",
+          "!.license-keys{,/**}",
+          "!dist-desktop{,/**}",
+          "!desktop{,/**}",
+          "!src{,/**}",
+          "!.env*"
+        ]
+      },
+      {
+        "from": "../.next/static",
+        "to": "standalone/.next/static",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../public",
+        "to": "standalone/public",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../db/migrations",
+        "to": "migrations",
+        "filter": [
+          "*.sql"
+        ]
+      },
+      {
+        "from": "node_modules/@embedded-postgres/windows-x64/native",
+        "to": "postgres",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false,
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nexus ERP",
+      "include": "installer.nsh",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico"
+    },
+    "afterPack": "after-pack.cjs"
+  }
+}

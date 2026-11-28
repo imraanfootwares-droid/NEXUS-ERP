@@ -169,14 +169,17 @@ export function calculateInvoiceGst(input: CalcInvoiceInput): CalcInvoiceOutput 
     let totalTaxPaise = 0;
     let lineTotalPaise = netLinePaise;
 
+    // CGST and SGST are two equal taxes, so within the state the tax is worked out
+    // as one half and doubled; an included price keeps its total to the paisa.
+    const parts = supplyType === "intra_state" ? 2 : 1;
     if (rate > 0) {
       if (input.tax_mode === "inclusive") {
-        taxablePaise = Math.round((netLinePaise * 100) / (100 + rate));
-        totalTaxPaise = netLinePaise - taxablePaise;
+        totalTaxPaise = parts * Math.round((netLinePaise * rate) / (100 + rate) / parts);
+        taxablePaise = netLinePaise - totalTaxPaise;
         lineTotalPaise = netLinePaise;
       } else if (input.tax_mode === "exclusive") {
         taxablePaise = netLinePaise;
-        totalTaxPaise = Math.round((taxablePaise * rate) / 100);
+        totalTaxPaise = parts * Math.round((taxablePaise * rate) / 100 / parts);
         lineTotalPaise = taxablePaise + totalTaxPaise;
       }
     }
@@ -185,8 +188,8 @@ export function calculateInvoiceGst(input: CalcInvoiceInput): CalcInvoiceOutput 
     let sgstPaise = 0;
     let igstPaise = 0;
     if (supplyType === "intra_state") {
-      cgstPaise = Math.floor(totalTaxPaise / 2);
-      sgstPaise = totalTaxPaise - cgstPaise;
+      cgstPaise = totalTaxPaise / 2;
+      sgstPaise = totalTaxPaise / 2;
     } else {
       igstPaise = totalTaxPaise;
     }

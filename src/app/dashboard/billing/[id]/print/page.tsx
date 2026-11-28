@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { InvoiceRenderer, PrintShareToolbar } from "@/components/billing/invoice-renderer";
+import { PrintableBill, PrintShareToolbar } from "@/components/billing/invoice-renderer";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { loadInvoiceRenderProps } from "@/lib/billing/invoice-render-props";
 import { withTenantTx } from "@/lib/db";
@@ -29,8 +29,9 @@ export default async function InvoicePrintPage({
         backLabel="← Back to Invoices"
         pdfUrl={`/api/documents/invoice/${props.invoiceId}`}
         docTitle={props.data.invoiceNumber || "Invoice"}
+        whatsAppInvoiceId={props.invoiceId}
       />
-      <InvoiceRenderer format={props.format} config={props.config} data={props.data} />
+      <PrintableBill format={props.format} config={props.config} data={props.data} />
     </div>
   );
 }

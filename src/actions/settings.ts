@@ -9,6 +9,7 @@ import { PERMISSION_PARENT_MAP, type TenantRole } from "@/lib/constants/saas";
 import { withTenantTx } from "@/lib/db";
 import { deleteObject, getPresignedDownloadUrl, headObject } from "@/lib/storage/s3-client";
 import type { BrandConfig, BusinessBillingProfile, CategoryTemplate, LedgerConfig, RatioPreset, TaxConfig } from "@/types/database";
+import { isDesktopMode } from "@/lib/env";
 
 export async function updateBrandConfigAction(
   brand: BrandConfig,
@@ -59,6 +60,7 @@ export async function updateBrandConfigAction(
   revalidatePath("/dashboard/billing");
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   revalidatePath(`/s/${ctx.tenant.slug}`);
   revalidatePath("/dashboard");
 }
@@ -141,7 +143,7 @@ export async function updateLedgerConfigAction(ledgerConfig: LedgerConfig) {
         isCustom: Boolean(f.isCustom),
       }))
       .filter((f) => f.key.length > 0 && f.label.length > 0)
-      .slice(0, 20);
+      .slice(0, isDesktopMode() ? undefined : 20);
 
   const tenant = ctx.tenant;
   const nextBrand: BrandConfig = {
@@ -182,13 +184,13 @@ export async function updateCategoryTemplatesAction(templates: CategoryTemplate[
   const cleaned: CategoryTemplate[] = templates
     .map((t) => ({
       category: String(t.category || "").trim().slice(0, 60),
-      default_sizes: (t.default_sizes ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 30),
-      default_colours: (t.default_colours ?? []).map((c) => String(c).trim()).filter(Boolean).slice(0, 20),
+      default_sizes: (t.default_sizes ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, isDesktopMode() ? undefined : 30),
+      default_colours: (t.default_colours ?? []).map((c) => String(c).trim()).filter(Boolean).slice(0, isDesktopMode() ? undefined : 20),
       default_pieces_per_carton: Math.max(1, Math.floor(Number(t.default_pieces_per_carton) || 20)),
-      extra_fields: (t.extra_fields ?? []).map((f) => String(f).trim()).filter(Boolean).slice(0, 15),
+      extra_fields: (t.extra_fields ?? []).map((f) => String(f).trim()).filter(Boolean).slice(0, isDesktopMode() ? undefined : 15),
     }))
     .filter((t) => t.category.length > 0)
-    .slice(0, 40);
+    .slice(0, isDesktopMode() ? undefined : 40);
 
   const nextBrand: BrandConfig = {
     ...tenant.brand_config,
@@ -227,6 +229,7 @@ function revalidateProductSchemaPaths(slug: string) {
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/operations");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   revalidatePath(`/s/${slug}`);
 }
 

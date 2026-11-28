@@ -2,20 +2,24 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { WhatsAppBillButton } from "@/components/billing/whatsapp-bill-button";
 import { useRouter } from "next/navigation";
-import { Ban, Download, Edit, Eye, History, Loader2, Printer, RotateCcw, Trash2 } from "lucide-react";
+import { Ban, Download, Edit, Eye, History, IndianRupee, Loader2, Printer, RotateCcw, Trash2 } from "lucide-react";
 import { InvoiceRenderer } from "@/components/billing/invoice-renderer";
 import { RevisionHistoryDialog } from "@/components/billing/revision-history-dialog";
 import { toast } from "sonner";
 import { InlineRowsSkeleton } from "@/components/ui/page-skeletons";
 import {
-  cancelInvoiceAction,
+  cancelBillAction,
+  deleteBillAction,
   deleteDraftInvoiceAction,
   getInvoiceItemsForReturnAction,
   getInvoicePreviewAction,
-  processReturnOrExchangeAction,
+  receiveBillPaymentAction,
+  returnBillAction,
 } from "@/actions/billing";
-import { deleteInvoiceAction } from "@/actions/bill-revisions";
+import { calculateReplacement } from "@/lib/billing/bill-math";
+import { isLocalDesktopApp } from "@/lib/offline/connectivity";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { Form, Badge, Button, Dialog, Input, Label, Select } from "@/components/ui/primitives";
 
@@ -25,6 +29,7 @@ interface InvoiceListRow {
   invoice_type: string;
   branch_name: string;
   customer_name: string;
+  customer_id: string | null;
   grand_total: string;
   paid_amount: string;
   due_amount: string;
@@ -42,7 +47,9 @@ interface ReturnLineItem {
   product_name: string;
   sku: string | null;
   hsn_code: string | null;
+  /** Quantity on the bill, and how much of it can still be returned. */
   sold_qty: number;
+  left_qty: number;
   return_qty: number;
   unit_price: number;
   taxable_value: number;
@@ -59,12 +66,14 @@ export function BillingLedgerClient({
   canCancel,
   canReturn,
   canUseHistory = false,
+  canReceive = false,
 }: {
   invoices: InvoiceListRow[];
   canEdit: boolean;
   canCancel: boolean;
   canReturn: boolean;
   canUseHistory?: boolean;
+  canReceive?: boolean;
 }) {
   const router = useRouter();
   const [onlyOversold, setOnlyOversold] = useState(false);
@@ -87,7 +96,17 @@ export function BillingLedgerClient({
       const res = await getInvoicePreviewAction(r.id);
       if (req === previewReqRef.current) setPreviewData(res);
     } catch {
-      if (req === previewReqRef.current) setPreviewData({ ok: false, error: "Could not open the preview. Please try again." });
+      // The request itself failed. Say which part is not working.
+      const answering = await fetch("/api/health", { cache: "no-store" }).then(
+        () => true,
+        () => false
+      );
+      const error = answering
+        ? "This page is out of date. Press Reload page, then open the preview again."
+        : isLocalDesktopApp()
+          ? "Nexus ERP is not answering on this PC. Close the app, open it again and retry."
+          : "The server cannot be reached. Check that it is running and you are online, then press Try again.";
+      if (req === previewReqRef.current) setPreviewData({ ok: false, error });
     }
   };
   const closePreview = () => {
@@ -100,11 +119,17 @@ export function BillingLedgerClient({
   const [returnTarget, setReturnTarget] = useState<InvoiceListRow | null>(null);
   const [returnLoading, setReturnLoading] = useState(false);
   const [returnItems, setReturnItems] = useState<ReturnLineItem[]>([]);
-  const [exchangeOptions, setExchangeOptions] = useState<
-    Array<{ id: string; sku: string; product_name: string; attributes: Record<string, string>; selling_price: string }>
-  >([]);
-  const [hasCustomer, setHasCustomer] = useState(false);
+  type ReturnData = Awaited<ReturnType<typeof getInvoiceItemsForReturnAction>>;
+  const [exchangeOptions, setExchangeOptions] = useState<ReturnData["exchangeOptions"]>([]);
+  const [returnBill, setReturnBill] = useState<ReturnData["invoice"] | null>(null);
+  const [refundMode, setRefundMode] = useState<"cash" | "upi" | "card" | "bank_transfer">("cash");
+  const returnKeyRef = React.useRef("");
+  const [payTarget, setPayTarget] = useState<InvoiceListRow | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMode, setPayMode] = useState<"cash" | "upi" | "card" | "bank_transfer">("cash");
+  const hasCustomer = Boolean(returnBill?.customer_id);
   const [settlementMode, setSettlementMode] = useState<"refund" | "credit_balance">("refund");
+  const [exchangePaymentMode, setExchangePaymentMode] = useState<"cash" | "upi" | "card" | "bank_transfer">("cash");
   const [exchangeVariantId, setExchangeVariantId] = useState("");
   const [exchangeQty, setExchangeQty] = useState(1);
   const [returnNotes, setReturnNotes] = useState("Counter return");
@@ -115,9 +140,12 @@ export function BillingLedgerClient({
     setExchangeVariantId("");
     setExchangeQty(1);
     setSettlementMode("refund");
+    setRefundMode("cash");
+    setReturnBill(null);
+    returnKeyRef.current = crypto.randomUUID();
     try {
       const res = await getInvoiceItemsForReturnAction(inv.id);
-      setHasCustomer(Boolean(res.invoice?.customer_id));
+      setReturnBill(res.invoice);
       setExchangeOptions(res.exchangeOptions);
       setReturnItems(
         res.items.map((it) => ({
@@ -127,6 +155,7 @@ export function BillingLedgerClient({
           sku: it.sku,
           hsn_code: it.hsn_code,
           sold_qty: Number(it.qty),
+          left_qty: Math.max(0, Number(it.qty) - Number(it.already_returned || 0)),
           return_qty: 0,
           unit_price: Number(it.unit_price),
           taxable_value: Number(it.taxable_value),
@@ -148,7 +177,8 @@ export function BillingLedgerClient({
   const selectedReturnLines = returnItems.filter((it) => it.return_qty > 0);
   const computedReturnTotals = selectedReturnLines.reduce(
     (acc, it) => {
-      const ratio = it.return_qty / Math.max(1, it.sold_qty);
+      // Saved amounts are for the whole line, so share them by the line's full quantity.
+      const ratio = it.sold_qty > 0 ? it.return_qty / it.sold_qty : 0;
       acc.taxable += it.taxable_value * ratio;
       acc.cgst += it.cgst * ratio;
       acc.sgst += it.sgst * ratio;
@@ -158,6 +188,30 @@ export function BillingLedgerClient({
     },
     { taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0 }
   );
+  const selectedExchangeVariant = exchangeOptions.find((v) => v.id === exchangeVariantId) ?? null;
+  const exchangeValue =
+    selectedExchangeVariant && returnBill
+      ? calculateReplacement({
+          invoiceType: returnBill.invoice_type,
+          taxMode: returnBill.tax_mode,
+          supplyType: returnBill.supply_type,
+          qty: Math.max(1, exchangeQty),
+          variant: selectedExchangeVariant,
+          wholesaleCustomer: returnBill.customer_type === "wholesale",
+        }).grand_total
+      : 0;
+  // Rounding must never give back more, or leave a rupee behind, when the rest of a bill is returned.
+  const billLeft = returnBill ? Math.max(0, Number(returnBill.grand_total) - Number(returnBill.returned_total)) : 0;
+  const returningTheRest =
+    selectedReturnLines.length > 0 && returnItems.every((it) => it.return_qty === it.left_qty);
+  const computedRounded = Math.round(computedReturnTotals.total);
+  const roundedReturnValue =
+    returnBill && (computedRounded > billLeft || (returningTheRest && Math.abs(billLeft - computedRounded) <= 1))
+      ? billLeft
+      : computedRounded;
+  const exchangeNetDiff = selectedExchangeVariant ? exchangeValue - roundedReturnValue : -roundedReturnValue;
+  const comesOffDue = !selectedExchangeVariant && hasCustomer ? Math.min(Number(returnBill?.due_amount ?? 0), roundedReturnValue) : 0;
+  const refundDue = selectedExchangeVariant ? Math.max(0, -exchangeNetDiff) : Math.max(0, roundedReturnValue - comesOffDue);
 
   const filtered = onlyOversold ? invoices.filter((i) => i.has_oversold) : invoices;
   const oversoldCount = invoices.filter((i) => i.has_oversold).length;
@@ -203,7 +257,7 @@ export function BillingLedgerClient({
           <div>
             <span className="font-medium text-slate-900">{r.creator_name}</span>
             <div className="text-[11px] text-slate-500">
-              {r.creator_login ? `@${r.creator_login}` : ""}
+              {r.creator_login ? (r.creator_login.includes("@") ? r.creator_login : `@${r.creator_login}`) : ""}
               {r.creator_role ? ` • ${r.creator_role.replace("_", " ")}` : ""}
             </div>
           </div>
@@ -289,6 +343,9 @@ export function BillingLedgerClient({
               <Edit className="h-3.5 w-3.5" /> Edit
             </Link>
           )}
+          {r.status !== "draft" && r.status !== "cancelled" && (
+            <WhatsAppBillButton kind="invoice" billId={r.id} compact />
+          )}
           <button
             type="button"
             onClick={() => void openPreview(r)}
@@ -324,12 +381,25 @@ export function BillingLedgerClient({
               <RotateCcw className="h-3.5 w-3.5" /> Return / Exchange
             </Button>
           )}
-          {r.status !== "cancelled" && canCancel && (
+          {canReceive && Number(r.due_amount) > 0 && !["draft", "cancelled"].includes(r.status) && r.invoice_type !== "return_credit_note" && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPayTarget(r);
+                setPayAmount(String(Number(r.due_amount)));
+                setPayMode("cash");
+              }}
+            >
+              <IndianRupee className="h-3.5 w-3.5" /> Receive
+            </Button>
+          )}
+          {r.status !== "cancelled" && r.invoice_type !== "return_credit_note" && canCancel && (
             <Button size="sm" variant="ghost" title="Cancel / Void Bill" onClick={() => setCancelTarget(r)}>
               <Ban className="h-3.5 w-3.5 text-amber-600" />
             </Button>
           )}
-          {r.status !== "draft" && canCancel && canUseHistory && (
+          {r.status !== "draft" && r.invoice_type !== "return_credit_note" && canCancel && canUseHistory && (
             <button
               type="button"
               title="Delete bill permanently (restores stock & balance)"
@@ -345,11 +415,15 @@ export function BillingLedgerClient({
                 }
                 btn.disabled = true;
                 try {
-                  await deleteInvoiceAction(r.id);
+                  const res = await deleteBillAction(r.id);
+                  if (!res.ok) {
+                    toast.error(res.error);
+                    return;
+                  }
                   toast.success(`Bill ${r.invoice_number || ""} deleted & stock restored.`);
                   router.refresh();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : "Could not delete this bill.");
+                } catch {
+                  toast.error("Could not delete this bill. Please try again.");
                 } finally {
                   btn.disabled = false;
                 }
@@ -412,7 +486,13 @@ export function BillingLedgerClient({
             ) : previewData.ok ? (
               <InvoiceRenderer format={previewData.format} config={previewData.config} data={previewData.data} />
             ) : (
-              <p className="py-16 text-center text-sm text-rose-600">{previewData.error}</p>
+              <div className="flex flex-col items-center gap-3 py-16">
+                <p className="max-w-md text-center text-sm text-rose-600">{previewData.error}</p>
+                <div className="flex gap-2">
+                  <Button variant="outline" onClick={() => previewRow && void openPreview(previewRow)}>Try again</Button>
+                  <Button variant="outline" onClick={() => window.location.reload()}>Reload page</Button>
+                </div>
+              </div>
             )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -427,6 +507,9 @@ export function BillingLedgerClient({
                 >
                   <Download className="h-4 w-4" /> Download PDF
                 </a>
+                {previewRow.status !== "draft" && previewRow.status !== "cancelled" && (
+                  <WhatsAppBillButton kind="invoice" billId={previewRow.id} />
+                )}
                 <Link
                   href={`/dashboard/billing/${previewRow.id}/print`}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#171717] px-3.5 text-[13px] font-medium text-white hover:bg-[#2a2a2a] md:min-h-[34px]"
@@ -448,15 +531,15 @@ export function BillingLedgerClient({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!cancelTarget) return;
-            try {
-              await cancelInvoiceAction(cancelTarget.id, cancelReason);
-              toast.success("Invoice cancelled & stock restocked.");
-              setCancelTarget(null);
-              setCancelReason("");
-              router.refresh();
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Cancel failed");
+            const res = await cancelBillAction(cancelTarget.id, cancelReason);
+            if (!res.ok) {
+              toast.error(res.error);
+              return;
             }
+            toast.success("Invoice cancelled & stock restocked.");
+            setCancelTarget(null);
+            setCancelReason("");
+            router.refresh();
           }}
           className="space-y-3"
         >
@@ -485,9 +568,9 @@ export function BillingLedgerClient({
                 return;
               }
               try {
-                const roundedTotal = Math.round(computedReturnTotals.total);
-                await processReturnOrExchangeAction({
-                  idempotency_key: crypto.randomUUID(),
+                const roundedTotal = roundedReturnValue;
+                const res = await returnBillAction({
+                  idempotency_key: returnKeyRef.current,
                   parent_invoice_id: returnTarget.id,
                   subtotal: Number(computedReturnTotals.taxable.toFixed(2)),
                   taxable_amount: Number(computedReturnTotals.taxable.toFixed(2)),
@@ -497,9 +580,10 @@ export function BillingLedgerClient({
                   round_off: Number((roundedTotal - computedReturnTotals.total).toFixed(2)),
                   grand_total: roundedTotal,
                   refund_paid: settlementMode === "refund" && !exchangeVariantId ? roundedTotal : 0,
+                  refund_mode: refundMode,
                   credit_to_balance: settlementMode === "credit_balance" && hasCustomer && !exchangeVariantId ? roundedTotal : 0,
                   return_items: selectedReturnLines.map((it) => {
-                    const ratio = it.return_qty / Math.max(1, it.sold_qty);
+                    const ratio = it.sold_qty > 0 ? it.return_qty / it.sold_qty : 0;
                     return {
                       variant_id: it.variant_id,
                       product_name: it.product_name,
@@ -515,16 +599,29 @@ export function BillingLedgerClient({
                       line_total: Number((it.line_total * ratio).toFixed(2)),
                     };
                   }),
-                  exchange_items: exchangeVariantId
-                    ? [{ variant_id: exchangeVariantId, qty: exchangeQty }]
-                    : [],
-                  notes: exchangeVariantId ? `${returnNotes} (1-Click Size Exchange)` : returnNotes,
+                  exchange_replacement: exchangeVariantId
+                    ? {
+                        variant_id: exchangeVariantId,
+                        qty: exchangeQty,
+                        payment_mode: exchangePaymentMode,
+                        settlement_mode: settlementMode,
+                      }
+                    : null,
+                  notes: exchangeVariantId ? `${returnNotes} (Exchange)` : returnNotes,
                 });
-                toast.success(exchangeVariantId ? "Size exchange completed & stock adjusted!" : "Credit Note issued & stock restocked!");
+                if (!res.ok) {
+                  toast.error(res.error);
+                  return;
+                }
+                const printId = res.exchangeInvoiceId ?? res.creditNoteId;
+                toast.success(res.settlementLabel, {
+                  duration: 12000,
+                  action: { label: "Print", onClick: () => router.push(`/dashboard/billing/${printId}/print`) },
+                });
                 setReturnTarget(null);
                 router.refresh();
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Return failed");
+              } catch {
+                toast.error("The return could not be saved. Please try again.");
               }
             }}
             className="space-y-4"
@@ -536,7 +633,9 @@ export function BillingLedgerClient({
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-900 truncate">{it.product_name}</p>
                     <p className="text-slate-500">
-                      Sold: {it.sold_qty} • ₹{it.unit_price} • GST {it.gst_rate}%
+                      Sold: {it.sold_qty}
+                      {it.left_qty < it.sold_qty ? ` (${it.sold_qty - it.left_qty} already returned)` : ""} • ₹{it.unit_price} • GST{" "}
+                      {it.gst_rate}%
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -544,10 +643,12 @@ export function BillingLedgerClient({
                     <input
                       type="number"
                       min={0}
-                      max={it.sold_qty}
+                      max={it.left_qty}
+                      disabled={it.left_qty === 0}
+                      aria-label={`Quantity of ${it.product_name} to return`}
                       value={it.return_qty}
                       onChange={(e) => {
-                        const q = Math.min(it.sold_qty, Math.max(0, Number(e.target.value) || 0));
+                        const q = Math.min(it.left_qty, Math.max(0, Number(e.target.value) || 0));
                         setReturnItems((prev) => prev.map((row, i) => (i === idx ? { ...row, return_qty: q } : row)));
                       }}
                       className="w-16 min-h-[36px] rounded border border-slate-300 text-center font-semibold"
@@ -580,32 +681,153 @@ export function BillingLedgerClient({
               </div>
             </div>
 
-            {!exchangeVariantId && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {selectedExchangeVariant && exchangeNetDiff > 0 ? (
                 <div>
-                  <Label>Settlement Mode</Label>
+                  <Label>Customer Extra Payment Mode</Label>
+                  <Select
+                    value={exchangePaymentMode}
+                    onChange={(e) => setExchangePaymentMode(e.target.value as "cash" | "upi" | "card" | "bank_transfer")}
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="card">Card</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                  </Select>
+                </div>
+              ) : (
+                <div>
+                  <Label>{selectedExchangeVariant ? "Refund Difference Mode" : "Settlement Mode"}</Label>
                   <Select value={settlementMode} onChange={(e) => setSettlementMode(e.target.value as "refund" | "credit_balance")}>
-                    <option value="refund">Cash / UPI Refund</option>
+                    <option value="refund">Give the money back</option>
                     {hasCustomer && <option value="credit_balance">Add to Customer Credit Balance</option>}
                   </Select>
                 </div>
+              )}
+              {settlementMode === "refund" && refundDue > 0 && (
                 <div>
-                  <Label>Return Note</Label>
-                  <Input value={returnNotes} onChange={(e) => setReturnNotes(e.target.value)} />
+                  <Label>Money given back by</Label>
+                  <Select value={refundMode} onChange={(e) => setRefundMode(e.target.value as typeof refundMode)}>
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="card">Card</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                  </Select>
                 </div>
+              )}
+              <div>
+                <Label>Note</Label>
+                <Input value={returnNotes} onChange={(e) => setReturnNotes(e.target.value)} />
               </div>
-            )}
-
-            <div className="rounded-lg bg-slate-900 text-white px-4 py-3 text-xs flex justify-between items-center">
-              <span>Credit Note Value (incl. GST)</span>
-              <span className="text-base font-bold">₹{Math.round(computedReturnTotals.total).toLocaleString("en-IN")}</span>
             </div>
 
+            <div className="space-y-1.5 rounded-lg bg-slate-900 text-white px-4 py-3 text-xs">
+              <div className="flex justify-between items-center text-slate-300">
+                <span>Returned Item Value (Restocked)</span>
+                <span className="font-mono font-semibold">₹{roundedReturnValue.toLocaleString("en-IN")}</span>
+              </div>
+              {selectedExchangeVariant && (
+                <div className="flex justify-between items-center text-slate-300">
+                  <span>Replacement Item Value ({exchangeQty} × ₹{Number(selectedExchangeVariant.selling_price).toLocaleString("en-IN")})</span>
+                  <span className="font-mono font-semibold">₹{exchangeValue.toLocaleString("en-IN")}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center border-t border-slate-700 pt-2">
+                <span className="font-semibold">
+                  {selectedExchangeVariant
+                    ? exchangeNetDiff > 0
+                      ? "Customer Pays Extra"
+                      : exchangeNetDiff < 0
+                      ? "Shop Refunds to Customer"
+                      : "Even Exchange (No Extra Payment)"
+                    : "Total Refund / Credit Note Value"}
+                </span>
+                <span
+                  className={`text-base font-bold font-mono ${
+                    selectedExchangeVariant && exchangeNetDiff > 0
+                      ? "text-amber-300"
+                      : selectedExchangeVariant && exchangeNetDiff < 0
+                      ? "text-emerald-300"
+                      : "text-white"
+                  }`}
+                >
+                  ₹{Math.abs(exchangeNetDiff).toLocaleString("en-IN")}
+                </span>
+              </div>
+            </div>
+
+            {comesOffDue > 0 && (
+              <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                ₹{comesOffDue.toLocaleString("en-IN")} is still unpaid on this bill, so it comes off what the customer owes
+                {refundDue > 0 ? ` and ₹${refundDue.toLocaleString("en-IN")} is left to give back.` : ". Nothing is given back."}
+              </p>
+            )}
+
             <Button type="submit" className="w-full" disabled={selectedReturnLines.length === 0}>
-              {exchangeVariantId ? "Confirm 1-Click Size Exchange" : "Issue Credit Note & Restock"}
+              {selectedExchangeVariant
+                ? exchangeNetDiff > 0
+                  ? `Confirm Exchange & Collect ₹${exchangeNetDiff.toLocaleString("en-IN")} Extra`
+                  : exchangeNetDiff < 0
+                  ? `Confirm Exchange & Refund ₹${Math.abs(exchangeNetDiff).toLocaleString("en-IN")}`
+                  : "Confirm Even Exchange (₹0)"
+                : "Issue Credit Note & Restock"}
             </Button>
           </Form>
         )}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(payTarget)}
+        onClose={() => setPayTarget(null)}
+        title={`Receive payment — ${payTarget?.invoice_number ?? ""}`}
+        subtitle={payTarget ? `${payTarget.customer_name} · ₹${Number(payTarget.due_amount).toLocaleString("en-IN")} due` : undefined}
+      >
+        <Form
+          className="space-y-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!payTarget) return;
+            const res = await receiveBillPaymentAction({
+              customerId: payTarget.customer_id,
+              invoiceId: payTarget.id,
+              amount: Number(payAmount),
+              mode: payMode,
+            });
+            if (!res.ok) {
+              toast.error(res.error);
+              return;
+            }
+            toast.success(`₹${Number(payAmount).toLocaleString("en-IN")} received on ${payTarget.invoice_number}.`);
+            setPayTarget(null);
+            router.refresh();
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor="pay-amount">Amount (₹)</Label>
+              <Input
+                id="pay-amount"
+                type="number"
+                min={0.01}
+                step="0.01"
+                max={Number(payTarget?.due_amount ?? 0)}
+                required
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="pay-mode">Paid by</Label>
+              <Select id="pay-mode" value={payMode} onChange={(e) => setPayMode(e.target.value as typeof payMode)}>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="card">Card</option>
+                <option value="bank_transfer">Bank Transfer</option>
+              </Select>
+            </div>
+          </div>
+          <Button type="submit" className="w-full">Save payment</Button>
+        </Form>
       </Dialog>
 
       <RevisionHistoryDialog

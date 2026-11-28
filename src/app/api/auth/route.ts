@@ -12,8 +12,18 @@ import {
   verifySessionToken,
 } from "@/lib/auth/crypto";
 import { DEV_ROLE_COOKIE } from "@/lib/dev/preview";
-import { isConfigured } from "@/lib/env";
+import { isConfigured, isDesktopMode } from "@/lib/env";
 import { query, withPlatformTx } from "@/lib/db";
+import {
+  CloudRequestError,
+  getCloudBaseUrl,
+  linkExistingAccount,
+  linkWithCloud,
+  localTenantExists,
+  provisionLocalAccount,
+  syncWithCloud,
+} from "@/lib/licensing/cloud-link";
+import { redeemPasswordOverrideCode } from "@/lib/licensing/store";
 import type { TenantRole } from "@/lib/constants/saas";
 
 export const runtime = "nodejs";
@@ -35,6 +45,13 @@ const changePasswordSchema = z.object({
   action: z.literal("change_password"),
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8),
+});
+
+const desktopOverridePasswordSchema = z.object({
+  action: z.literal("desktop_override_password"),
+  overrideCode: z.string().min(10).max(4096),
+  identifier: z.string().min(1).max(160),
+  newPassword: z.string().min(8).max(128),
 });
 
 function isHttpsRequest(request: NextRequest): boolean {
@@ -90,22 +107,41 @@ export async function POST(request: NextRequest) {
     }
 
     const { identifier, password, tenantSlug } = parsed.data;
-    const found = await query<{
-      id: string;
-      tenant_id: string | null;
-      is_platform_admin: boolean;
-      role: TenantRole;
-      full_name: string;
-      email: string | null;
-      username: string | null;
-      password_hash: string;
-      session_version: number;
-      failed_login_count: number;
-      locked_until: string | null;
-      must_change_password: boolean;
-      is_active: boolean;
-      tenant_status: string | null;
-    }>("SELECT * FROM public.auth_find_user($1, $2)", [identifier, tenantSlug ?? null]);
+    const findUser = () =>
+      query<{
+        id: string;
+        tenant_id: string | null;
+        is_platform_admin: boolean;
+        role: TenantRole;
+        full_name: string;
+        email: string | null;
+        username: string | null;
+        password_hash: string;
+        session_version: number;
+        failed_login_count: number;
+        locked_until: string | null;
+        must_change_password: boolean;
+        is_active: boolean;
+        tenant_status: string | null;
+      }>("SELECT * FROM public.auth_find_user($1, $2)", [identifier, tenantSlug ?? null]);
+    let found = await findUser();
+
+    // First sign-in on this PC (new install, or an account the Super Admin created):
+    // connect to the web account and create the local copy.
+    if (found.rows.length === 0 && isDesktopMode() && getCloudBaseUrl() && !(await localTenantExists())) {
+      try {
+        const account = await linkWithCloud(identifier, password);
+        await syncWithCloud();
+        await provisionLocalAccount(account, hashPassword(password));
+        await syncWithCloud();
+        found = await findUser();
+      } catch (err) {
+        if (err instanceof CloudRequestError) {
+          return NextResponse.json({ error: err.message }, { status: err.status || 503 });
+        }
+        throw err;
+      }
+    }
 
     if (found.rows.length > 1) {
       return NextResponse.json(
@@ -126,7 +162,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const validPw = verifyPassword(password, user.password_hash);
+    let validPw = verifyPassword(password, user.password_hash);
+    if (!validPw && isDesktopMode() && user.tenant_id) {
+      await syncWithCloud();
+      const refreshed = (await findUser()).rows[0];
+      if (refreshed && refreshed.password_hash !== user.password_hash) {
+        Object.assign(user, refreshed);
+        validPw = verifyPassword(password, user.password_hash);
+      }
+    }
     if (!validPw) {
       await query("SELECT public.auth_record_login_attempt($1, false)", [user.id]);
       return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
@@ -137,6 +181,14 @@ export async function POST(request: NextRequest) {
     }
 
     await query("SELECT public.auth_record_login_attempt($1, true)", [user.id]);
+
+    if (isDesktopMode() && user.role === "owner" && user.tenant_id && user.email) {
+      if (await linkExistingAccount(user.email, password)) {
+        // The first check-in may have replaced the saved password and signed out old sessions.
+        const refreshed = (await findUser()).rows[0];
+        if (refreshed) Object.assign(user, refreshed);
+      }
+    }
 
     if (user.tenant_status === "suspended" && !user.is_platform_admin) {
       return NextResponse.json({ redirectTo: "/suspended", suspended: true }, { status: 403 });
@@ -150,10 +202,24 @@ export async function POST(request: NextRequest) {
       sv: user.session_version,
     });
 
-    const redirectTo = user.is_platform_admin ? "/platform" : "/dashboard";
+    let kycStatus: string = "approved";
+    if (user.tenant_id && !user.is_platform_admin) {
+      const kycRes = await query<{ kyc_status: string }>(
+        "SELECT kyc_status FROM public.tenants WHERE id = $1 LIMIT 1",
+        [user.tenant_id]
+      );
+      kycStatus = kycRes.rows[0]?.kyc_status ?? "approved";
+    }
+
+    const redirectTo = user.is_platform_admin
+      ? "/platform"
+      : kycStatus !== "approved"
+        ? "/kyc-pending"
+        : "/dashboard";
     const res = NextResponse.json({
       ok: true,
       redirectTo,
+      kycStatus,
       mustChangePassword: user.must_change_password,
     });
     setSessionCookie(res, token, request, user.is_platform_admin);
@@ -266,6 +332,77 @@ export async function PATCH(request: NextRequest) {
       const res = NextResponse.json({ ok: true });
       setSessionCookie(res, newToken, request, jwt.pa);
       return res;
+    }
+
+    if (body?.action === "desktop_override_password") {
+      if (!isDesktopMode()) {
+        return NextResponse.json(
+          { error: "Offline override codes are only supported in Desktop mode." },
+          { status: 400 }
+        );
+      }
+      const parsed = desktopOverridePasswordSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message || "Override code, account identifier, and new password (min 8 chars) are required." },
+          { status: 400 }
+        );
+      }
+
+      const { overrideCode, identifier, newPassword } = parsed.data;
+      const redeemed = redeemPasswordOverrideCode(overrideCode);
+      if (!redeemed.ok) {
+        return NextResponse.json({ error: redeemed.error }, { status: 400 });
+      }
+
+      const targetFromToken = redeemed.payload.targetIdentifier?.trim().toLowerCase() || null;
+      const lookupIdentifier = targetFromToken || identifier.trim();
+      if (targetFromToken && identifier.trim().toLowerCase() !== targetFromToken) {
+        return NextResponse.json(
+          { error: `This override code is restricted to account "${targetFromToken}".` },
+          { status: 400 }
+        );
+      }
+
+      await withPlatformTx(async (client) => {
+        const userRes = await client.query<{
+          id: string;
+          tenant_id: string | null;
+          username: string | null;
+        }>("SELECT id, tenant_id, username FROM public.auth_find_user($1, NULL) LIMIT 1", [
+          lookupIdentifier,
+        ]);
+        const target = userRes.rows[0];
+        if (!target) {
+          throw new Error("No account found matching that email or username on this PC.");
+        }
+        if (target.username && newPassword.toLowerCase() === target.username.toLowerCase()) {
+          throw new Error("New password cannot match your username.");
+        }
+
+        await client.query(
+          `UPDATE public.profiles
+           SET password_hash = $1,
+               must_change_password = false,
+               session_version = session_version + 1,
+               failed_login_count = 0,
+               locked_until = NULL
+           WHERE id = $2`,
+          [hashPassword(newPassword), target.id]
+        );
+
+        await client.query(
+          `UPDATE public.password_reset_requests
+           SET status = 'resolved', resolved_at = now()
+           WHERE user_id = $1 AND status = 'pending'`,
+          [target.id]
+        );
+      });
+
+      return NextResponse.json({
+        ok: true,
+        message: "Password reset successfully! You can now sign in with your new password.",
+      });
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

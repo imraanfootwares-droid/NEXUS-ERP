@@ -1,14 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { assertAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
-import { INDIAN_STATES } from "@/lib/constants/saas";
-import { resolveSellerProfile, selectTemplateForBill } from "@/lib/billing/seller-profile";
+import { loadInvoiceForPdf, renderInvoicePdf } from "@/lib/billing/invoice-pdf";
+import { loadPurchaseForPdf, renderPurchasePdf } from "@/lib/billing/purchase-pdf";
 import { withTenantTx } from "@/lib/db";
-import type { BillTemplateRow } from "@/types/database";
-import { renderCataloguePdfBuffer, renderChallanPdfBuffer, renderInvoicePdfBuffer } from "@/lib/pdf/documents";
-import { fetchImageForPdf } from "@/lib/pdf/image-helper";
+import { isDesktopMode } from "@/lib/env";
+import { renderCataloguePdfBuffer, renderChallanPdfBuffer } from "@/lib/pdf/documents";
+import { mapInBatches } from "@/lib/async";
+import { fetchImageForPdf, shopLogoForPdf } from "@/lib/pdf/image-helper";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
-import { resolveEffectiveLogoUrl } from "@/lib/storage/logo-data-url";
 
 export const runtime = "nodejs";
 
@@ -31,118 +31,37 @@ export async function GET(
 
     const invData = await withTenantTx(
       { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
-      async (client) => {
-        const [invRes, itemsRes, tplRes] = await Promise.all([
-          client.query(
-            `SELECT i.*, b.name AS branch_name, b.address AS branch_address, b.phone AS branch_phone, b.gstin AS branch_gstin,
-                    p.full_name AS creator_name, COALESCE(p.username, p.email) AS creator_login
-             FROM public.invoices i
-             JOIN public.branches b ON b.id = i.branch_id
-             LEFT JOIN public.profiles p ON p.id = i.created_by
-             WHERE i.id = $1 AND i.tenant_id = $2`,
-            [id, ctx.tenant!.id]
-          ),
-          client.query(
-            "SELECT * FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2",
-            [id, ctx.tenant!.id]
-          ),
-          client.query<BillTemplateRow>(
-            "SELECT * FROM public.bill_templates WHERE tenant_id = $1 ORDER BY is_default DESC, created_at ASC",
-            [ctx.tenant!.id]
-          ),
-        ]);
-        if (invRes.rows.length === 0) return null;
-        return { inv: invRes.rows[0], items: itemsRes.rows, templates: tplRes.rows };
-      }
+      (client) => loadInvoiceForPdf(client, ctx.tenant!, id)
     );
-
     if (!invData) return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
-
-    const { inv, items, templates } = invData;
-    const isGstBill =
-      inv.invoice_type !== "estimate_bill_of_supply" &&
-      (Number(inv.cgst_amount) > 0 ||
-        Number(inv.sgst_amount) > 0 ||
-        Number(inv.igst_amount) > 0 ||
-        items.some((it) => Number(it.gst_rate || 0) > 0));
-    const tpl = selectTemplateForBill(templates, isGstBill)?.config ?? null;
-    const seller = resolveSellerProfile(ctx.tenant, {
-      name: inv.branch_name,
-      address: inv.branch_address,
-      phone: inv.branch_phone,
-      gstin: inv.branch_gstin,
-    });
-    const showLogo = tpl?.show_logo ?? true;
-    const rawLogoKey = ctx.tenant.brand_config?.logo_key ?? null;
-    const profileDefaultLogo =
-      ctx.tenant.brand_config?.logo_pdf_data_url ||
-      (rawLogoKey ? getPublicAssetUrl(rawLogoKey) : null);
-    const logoSource = resolveEffectiveLogoUrl({
-      perBillOverride: (inv.customer_snapshot as { custom_logo_data_url?: string | null } | null)?.custom_logo_data_url ?? null,
-      templateOverride: tpl?.custom_logo_data_url ?? null,
-      profileDefault: profileDefaultLogo,
-    });
-    const pdfSafeLogo = showLogo && logoSource ? await fetchImageForPdf(logoSource, { format: "png", maxDim: 160 }) : null;
-    const builtBy = inv.creator_name
-      ? `${inv.creator_name}${inv.creator_login ? ` (@${inv.creator_login})` : ""}`
-      : null;
-
-    const pdf = await renderInvoicePdfBuffer({
-      tenantName: seller.businessName,
-      logoUrl: showLogo ? pdfSafeLogo : null,
-      accentColor: tpl?.accent_color || ctx.tenant.brand_config?.primary_color || null,
-      branchName: inv.branch_name,
-      branchAddress: seller.address,
-      branchPhone: seller.phone,
-      branchEmail: seller.email,
-      branchGstin: seller.gstin,
-      signatoryName: seller.signatoryName,
-      bankDetails: (tpl?.show_bank_details ?? true) && seller.hasBankDetails ? seller.bankDetails : null,
-      invoiceNumber: inv.invoice_number || "DRAFT",
-      invoiceType: inv.invoice_type,
-      createdAt: inv.created_at,
-      builtBy,
-      customerName: inv.customer_snapshot?.name || "Walk-In Customer",
-      customerPhone: inv.customer_snapshot?.phone,
-      customerGstin: inv.customer_snapshot?.gstin,
-      customerAddress: inv.customer_snapshot?.address || null,
-      shipToName: inv.customer_snapshot?.ship_to_name || null,
-      shipToAddress: inv.customer_snapshot?.ship_to_address || null,
-      placeOfSupply: inv.customer_snapshot?.state_code
-        ? INDIAN_STATES[inv.customer_snapshot.state_code]
-          ? `${INDIAN_STATES[inv.customer_snapshot.state_code]} (${inv.customer_snapshot.state_code})`
-          : inv.customer_snapshot.state_code
-        : null,
-      supplyType: inv.supply_type,
-      subtotal: Number(inv.subtotal),
-      discountAmount: Number(inv.discount_amount),
-      taxableAmount: Number(inv.taxable_amount),
-      cgstAmount: Number(inv.cgst_amount),
-      sgstAmount: Number(inv.sgst_amount),
-      igstAmount: Number(inv.igst_amount),
-      roundOff: Number(inv.round_off),
-      grandTotal: Number(inv.grand_total),
-      paidAmount: Number(inv.paid_amount),
-      dueAmount: Number(inv.due_amount),
-      terms: tpl?.terms || undefined,
-      footerNote: tpl?.footer_note || "THANKS FOR YOUR BUSINESS",
-      showHsn: tpl?.show_hsn ?? isGstBill,
-      showGst: isGstBill ? tpl?.show_gst_summary ?? true : false,
-      items: items.map((it) => ({
-        product_name: it.product_name,
-        sku: it.sku,
-        hsn_code: it.hsn_code,
-        qty: Number(it.qty),
-        unit_price: Number(it.unit_price),
-        gst_rate: Number(it.gst_rate),
-        line_total: Number(it.line_total),
-      })),
-    });
+    const { pdf, filename } = await renderInvoicePdf(ctx.tenant, invData);
 
     return new NextResponse(new Uint8Array(pdf), {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `inline; filename="${(inv.invoice_number || "invoice").replace(/\//g, "-")}.pdf"`,
+        "Content-Disposition": `inline; filename="${filename}"`,
+      },
+    });
+  }
+
+  if (type === "purchase") {
+    try {
+      assertAccess(ctx, "suppliers.manage");
+    } catch (err) {
+      return NextResponse.json({ error: err instanceof Error ? err.message : "Forbidden" }, { status: 403 });
+    }
+
+    const purchase = await withTenantTx(
+      { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+      (client) => loadPurchaseForPdf(client, ctx.tenant!, id)
+    );
+    if (!purchase) return NextResponse.json({ error: "Purchase bill not found" }, { status: 404 });
+    const { pdf, filename } = await renderPurchasePdf(ctx.tenant, purchase);
+
+    return new NextResponse(new Uint8Array(pdf), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${filename}"`,
       },
     });
   }
@@ -184,6 +103,7 @@ export async function GET(
     const { tr, items } = trData;
     const pdf = await renderChallanPdfBuffer({
       tenantName: ctx.tenant.name,
+      logoUrl: await shopLogoForPdf(ctx.tenant.brand_config),
       docNumber: tr.doc_number,
       docType: tr.doc_type,
       status: tr.status,
@@ -262,7 +182,7 @@ export async function GET(
              ${onlyNew ? "AND p.is_new_arrival = true" : ""}
            GROUP BY p.id
            ORDER BY p.is_new_arrival DESC, p.updated_at DESC
-           LIMIT 150`,
+           LIMIT ${isDesktopMode() ? 100000 : 150}`,
           [ctx.tenant!.id]
         );
         return res.rows;
@@ -275,15 +195,13 @@ export async function GET(
       (ctx.tenant.brand_config?.logo_key ? getPublicAssetUrl(ctx.tenant.brand_config.logo_key) : null);
     const [logoDataUri, productImages] = await Promise.all([
       fetchImageForPdf(logoRaw, { format: "png", maxDim: 160 }),
-      Promise.all(
-        rows.map(async (r) => {
-          if (!r.primary_image_key) return null;
-          const thumbUrl = getPublicAssetUrl(deriveThumbKey(r.primary_image_key));
-          const converted = await fetchImageForPdf(thumbUrl, { format: "jpeg", maxDim: 420 });
-          if (converted) return converted;
-          return fetchImageForPdf(getPublicAssetUrl(r.primary_image_key), { format: "jpeg", maxDim: 420 });
-        })
-      ),
+      mapInBatches(rows, 16, async (r) => {
+        if (!r.primary_image_key) return null;
+        const thumbUrl = getPublicAssetUrl(deriveThumbKey(r.primary_image_key));
+        const converted = await fetchImageForPdf(thumbUrl, { format: "jpeg", maxDim: 420 });
+        if (converted) return converted;
+        return fetchImageForPdf(getPublicAssetUrl(r.primary_image_key), { format: "jpeg", maxDim: 420 });
+      }),
     ]);
 
     const pdf = await renderCataloguePdfBuffer({
@@ -292,7 +210,12 @@ export async function GET(
       title: title.replace(/\u2014/g, "-"),
       subtitle: (cfg?.hero_subtitle || "").replace(/\u2014/g, "-"),
       whatsapp: cfg?.whatsapp_number || "",
-      catalogueUrl: `${request.nextUrl.origin}/s/${ctx.tenant.slug}`,
+      // Never print a broken 127.0.0.1 localhost link on customer-facing offline desktop PDF catalogues
+      catalogueUrl: isDesktopMode()
+        ? ctx.tenant.custom_domain
+          ? `https://${ctx.tenant.custom_domain}`
+          : undefined
+        : `${request.nextUrl.origin}/s/${ctx.tenant.slug}`,
       priceLabel: priceMode === "wholesale" ? "Wholesale" : priceMode === "hide" ? "Hide" : "Retail",
       items: rows.map((r, idx) => {
         const rawCarton = Number(r.custom_fields?.pcs_per_carton ?? 0);

@@ -31,7 +31,14 @@ function daysRemaining(expiresAt: string): number {
   return Math.max(1, Math.ceil(ms / (1000 * 60 * 60 * 24)));
 }
 
-export function TrashClient({ items }: { items: TrashItemRow[] }) {
+export function TrashClient({
+  items,
+  keepForever = false,
+}: {
+  items: TrashItemRow[];
+  /** The Windows app never clears Trash by itself. */
+  keepForever?: boolean;
+}) {
   const router = useRouter();
   const [filter, setFilter] = useState<"all" | TrashEntityType>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -128,7 +135,8 @@ export function TrashClient({ items }: { items: TrashItemRow[] }) {
             </div>
             <p className="mt-3 text-sm font-semibold text-[#171717]">Trash is empty</p>
             <p className="mt-1 text-xs text-[#77777d]">
-              When you delete a bill, purchase bill, or expense, it stays here safely for 15 days so you can restore it anytime.
+              When you delete a bill, purchase bill, or expense, it stays here safely{" "}
+              {keepForever ? "until you empty Trash" : "for 15 days"} so you can restore it anytime.
             </p>
           </CardContent>
         </Card>
@@ -163,11 +171,13 @@ export function TrashClient({ items }: { items: TrashItemRow[] }) {
                       <span>·</span>
                       <span
                         className={`inline-flex items-center gap-1 font-medium ${
-                          daysLeft <= 3 ? "text-rose-600" : "text-[#52525b]"
+                           daysLeft <= 3 ? "text-rose-600" : "text-[#52525b]"
                         }`}
                       >
                         <Clock className="h-3 w-3" />
-                        Auto-clears in {daysLeft} {daysLeft === 1 ? "day" : "days"}
+                        {daysLeft > 3650
+                          ? "Kept safely until you empty Trash"
+                          : `Auto-clears in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}`}
                       </span>
                     </div>
                   </div>

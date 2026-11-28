@@ -2,8 +2,10 @@ import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import type { TenantEnquiryRow } from "@/types/database";
 import { DashboardEnquiriesClient } from "./_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +33,7 @@ export default async function DashboardEnquiriesPage() {
          FROM public.tenant_enquiries
          WHERE tenant_id = $1
          ORDER BY created_at DESC
-         LIMIT 500`,
+         LIMIT ${historyLimit(5000)}`,
         [ctx.tenant!.id]
       );
       return res.rows;
@@ -41,10 +43,17 @@ export default async function DashboardEnquiriesPage() {
   const canManage = canAccess(ctx, "enquiries.manage", { isMutation: true }).allowed;
 
   return (
-    <DashboardEnquiriesClient
-      tenant={ctx.tenant}
-      enquiries={enquiries}
-      canManage={canManage}
-    />
+    <div className="space-y-4">
+      {isDesktopMode() && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          <strong>Offline vs. Wi-Fi:</strong> Logging walk-in &amp; phone enquiries works <strong>100% offline</strong>. Receiving live online enquiries from external customers on the internet requires Wi-Fi + Cloud Hosting.
+        </div>
+      )}
+      <DashboardEnquiriesClient
+        tenant={ctx.tenant}
+        enquiries={enquiries}
+        canManage={canManage}
+      />
+    </div>
   );
 }

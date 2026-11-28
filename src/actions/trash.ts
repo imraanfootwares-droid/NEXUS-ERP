@@ -70,7 +70,7 @@ export async function restoreTrashItemAction(trashId: string) {
              subtotal, discount_type, discount_value, discount_amount,
              taxable_amount, cgst_amount, sgst_amount, igst_amount,
              round_off, grand_total, paid_amount, due_amount, credit_redeemed,
-             status, eway_bill_no, notes, created_by
+             status, eway_bill_no, notes, created_by, created_at, template_id
            )
            VALUES (
              $1, $2, $3, $4, $5,
@@ -78,7 +78,8 @@ export async function restoreTrashItemAction(trashId: string) {
              $10, $11, $12, $13,
              $14, $15, $16, $17,
              $18, $19, $20, $21, $22,
-             $23, $24, $25, $26
+             $23, $24, $25, $26, COALESCE($27::timestamptz, now()),
+             (SELECT id FROM public.bill_templates WHERE id = $28::uuid AND tenant_id = $2)
            )`,
           [
             snap.id,
@@ -107,24 +108,26 @@ export async function restoreTrashItemAction(trashId: string) {
             snap.eway_bill_no,
             snap.notes,
             ctx.user.id,
+            snap.created_at ?? null,
+            snap.template_id ?? null,
           ]
         );
 
         // Re-insert invoice items
-        for (const it of snap.items ?? []) {
-          let avgCost = 0;
-          if (it.variant_id) {
+        for (const [lineIndex, it] of (snap.items ?? []).entries()) {
+          let cost = it.cost_price_snapshot;
+          if (cost === undefined && it.variant_id) {
             const cRes = await client.query<{ avg_cost: string }>(
               "SELECT avg_cost::text FROM public.product_variants WHERE id = $1 AND tenant_id = $2",
               [it.variant_id, tenantId]
             );
-            avgCost = Number(cRes.rows[0]?.avg_cost ?? 0);
+            cost = Number(cRes.rows[0]?.avg_cost ?? 0);
           }
           await client.query(
             `INSERT INTO public.invoice_items
                (tenant_id, invoice_id, variant_id, product_name, sku, hsn_code, qty, unit_price,
-                cost_price_snapshot, discount_amount, taxable_value, gst_rate, cgst, sgst, igst, line_total)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+                cost_price_snapshot, discount_amount, taxable_value, gst_rate, cgst, sgst, igst, line_total, variant_attributes, line_no)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18)`,
             [
               tenantId,
               snap.id,
@@ -134,7 +137,7 @@ export async function restoreTrashItemAction(trashId: string) {
               it.hsn_code,
               it.qty,
               it.unit_price,
-              avgCost,
+              cost ?? 0,
               it.discount_amount,
               it.taxable_value,
               it.gst_rate,
@@ -142,6 +145,8 @@ export async function restoreTrashItemAction(trashId: string) {
               it.sgst,
               it.igst,
               it.line_total,
+              JSON.stringify(it.variant_attributes ?? {}),
+              lineIndex + 1,
             ]
           );
         }
@@ -151,9 +156,9 @@ export async function restoreTrashItemAction(trashId: string) {
           for (const p of snap.payments ?? []) {
             if (Number(p.amount) > 0) {
               await client.query(
-                `INSERT INTO public.invoice_payments (tenant_id, invoice_id, mode, amount, reference_no, recorded_by)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                [tenantId, snap.id, p.mode, p.amount, p.reference_no ?? null, ctx.user.id]
+                `INSERT INTO public.invoice_payments (tenant_id, invoice_id, mode, amount, reference_no, recorded_by, paid_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()))`,
+                [tenantId, snap.id, p.mode, p.amount, p.reference_no ?? null, ctx.user.id, p.paid_at ?? snap.created_at ?? null]
               );
             }
           }
@@ -166,26 +171,26 @@ export async function restoreTrashItemAction(trashId: string) {
              SET current_due = current_due + $1,
                  credit_balance = GREATEST(0, credit_balance - $2)
              WHERE id = $3 AND tenant_id = $4`,
-            [snap.due_amount, snap.credit_redeemed, snap.customer_id, tenantId]
+            [snap.due_removed ?? snap.due_amount, snap.credit_redeemed, snap.customer_id, tenantId]
           );
         }
 
-        // Re-deduct stock for finalized sale bills
-        if (
-          snap.status !== "draft" &&
-          snap.status !== "cancelled" &&
-          snap.invoice_type !== "estimate_bill_of_supply" &&
-          stockFeatureEnabled
-        ) {
-          const deltas = computeVariantStockDeltas([], snap.items ?? [], "sale");
-          for (const { variantId, delta } of deltas) {
+        // Take out again exactly what the delete put back (GST and Normal bills alike).
+        if (snap.status !== "draft" && snap.status !== "cancelled") {
+          // Bills deleted by an older version did not record it; use their items.
+          const removed =
+            snap.stock_removed ??
+            (stockFeatureEnabled
+              ? computeVariantStockDeltas([], snap.items ?? [], "sale").map((d) => ({ variant_id: d.variantId, qty: -d.delta }))
+              : []);
+          for (const row of removed) {
             await client.query(
               "SELECT public.apply_stock_delta($1, $2, $3, $4, 'sale', 'invoice', $5, $6, true, NULL, $7)",
               [
                 tenantId,
                 snap.branch_id,
-                variantId,
-                delta,
+                row.variant_id,
+                -row.qty,
                 snap.id,
                 ctx.user.id,
                 `Restored bill ${snap.invoice_number || ""} from Trash`,
@@ -225,8 +230,8 @@ export async function restoreTrashItemAction(trashId: string) {
         await client.query(
           `INSERT INTO public.purchase_orders
              (id, tenant_id, branch_id, supplier_id, bill_number, purchase_type,
-              total_amount, itc_cgst, itc_sgst, itc_igst, paid_amount, notes, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+              total_amount, itc_cgst, itc_sgst, itc_igst, paid_amount, notes, created_by, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, now()))`,
           [
             snap.id,
             tenantId,
@@ -241,6 +246,7 @@ export async function restoreTrashItemAction(trashId: string) {
             snap.paid_amount,
             snap.notes,
             ctx.user.id,
+            snap.created_at ?? null,
           ]
         );
 
@@ -255,13 +261,13 @@ export async function restoreTrashItemAction(trashId: string) {
 
         if (snap.paid_amount > 0) {
           await client.query(
-            `INSERT INTO public.supplier_payments (tenant_id, supplier_id, purchase_order_id, mode, amount, reference_no, notes, recorded_by)
-             VALUES ($1, $2, $3, 'cash', $4, $5, 'Restored with purchase bill', $6)`,
-            [tenantId, snap.supplier_id, snap.id, snap.paid_amount, snap.bill_number ?? null, ctx.user.id]
+            `INSERT INTO public.supplier_payments (tenant_id, supplier_id, purchase_order_id, mode, amount, reference_no, notes, recorded_by, paid_at)
+             VALUES ($1, $2, $3, 'cash', $4, $5, 'Restored with purchase bill', $6, COALESCE($7::timestamptz, now()))`,
+            [tenantId, snap.supplier_id, snap.id, snap.paid_amount, snap.bill_number ?? null, ctx.user.id, snap.created_at ?? null]
           );
         }
 
-        const unpaid = Math.max(0, snap.total_amount - snap.paid_amount);
+        const unpaid = snap.due_removed ?? Math.max(0, snap.total_amount - snap.paid_amount);
         if (unpaid > 0) {
           await client.query(
             "UPDATE public.suppliers SET current_due = current_due + $1 WHERE id = $2 AND tenant_id = $3",

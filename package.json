@@ -5,19 +5,24 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "vercel-build": "node scripts/vercel-build.mjs",
     "start": "next start",
+    "deploy": "node scripts/cloudflare-deploy.mjs",
     "lint": "eslint",
     "test": "vitest run --project unit",
+    "test:windows": "node scripts/test-windows-features.mjs",
     "test:db": "vitest run --project db",
     "db:migrate": "tsx scripts/migrate.ts",
     "provision:owner": "tsx scripts/provision-owner.ts",
+    "superadmin:reset": "tsx scripts/reset-superadmin-password.ts",
     "seed:demo": "tsx scripts/seed-demo.ts",
     "restore:tenant": "tsx scripts/restore-tenant.ts",
+    "license:keygen": "tsx scripts/license-admin.ts keygen",
+    "license:admin": "tsx scripts/license-admin.ts",
+    "desktop:build:win": "node desktop/build-desktop.mjs",
+    "desktop:publish": "node scripts/publish-update.mjs",
     "dev:vinext": "vite dev --port 3001",
     "build:vinext": "vite build",
-    "start:vinext": "vite preview",
-    "deploy:vinext": "vinext-cloudflare deploy"
+    "start:vinext": "vite preview"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.750.0",

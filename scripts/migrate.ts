@@ -3,8 +3,8 @@ dotenv.config({ path: ".env.local" });
 dotenv.config();
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { Pool } from "pg";
+import { migrationChecksums } from "./migration-checksum";
 
 async function main() {
   // Prefer direct (non-pooled) Neon connection for DDL migrations per Neon best practices
@@ -40,7 +40,7 @@ async function main() {
     for (const file of files) {
       const fullPath = path.join(migrationsDir, file);
       const sql = fs.readFileSync(fullPath, "utf8");
-      const checksum = crypto.createHash("sha256").update(sql).digest("hex");
+      const { checksum, accepted } = migrationChecksums(sql);
 
       const existing = await client.query<{ checksum_sha256: string }>(
         "SELECT checksum_sha256 FROM public.schema_migrations WHERE filename = $1",
@@ -48,7 +48,7 @@ async function main() {
       );
 
       if (existing.rows.length > 0) {
-        if (existing.rows[0].checksum_sha256 !== checksum) {
+        if (!accepted.includes(existing.rows[0].checksum_sha256)) {
           throw new Error(`Checksum mismatch for already-applied migration ${file}!`);
         }
         console.log(`✓ ${file} (already applied)`);

@@ -7,6 +7,7 @@ import { buildVariantSku } from "@/lib/catalog/verticals";
 import { withTenantTx } from "@/lib/db";
 import { pgFriendlyMessage } from "@/lib/db/errors";
 import type { PaymentMode, ProductionStage } from "@/types/database";
+import { historyLimit } from "@/lib/limits";
 
 export async function createCustomerAction(input: {
   name: string;
@@ -204,6 +205,7 @@ export async function updateProductAction(input: {
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   return { ok: true as const };
 }
 
@@ -227,6 +229,7 @@ export async function deleteProductAction(productId: string) {
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   revalidatePath(`/s/${ctx.tenant.slug}`);
 }
 
@@ -250,6 +253,7 @@ export async function restoreProductAction(productId: string) {
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   revalidatePath(`/s/${ctx.tenant.slug}`);
 }
 
@@ -510,6 +514,7 @@ export async function createProductWithVariantsAction(input: {
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
   revalidatePath("/dashboard/customers");
   return { ok: true as const, productId: created.productId, variants: created.variants };
 }
@@ -570,33 +575,47 @@ export async function stageImportChunkAction(
   await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
-      for (const r of rows) {
-        await client.query(
-          "INSERT INTO public.import_staging (job_id, tenant_id, row_no, payload) VALUES ($1, $2, $3, $4)",
-          [jobId, ctx.tenant.id, r.rowNo, JSON.stringify(r.payload)]
-        );
-      }
+      await client.query(
+        `INSERT INTO public.import_staging (job_id, tenant_id, row_no, payload)
+         SELECT $1, $2, (e->>'rowNo')::int, e->'payload' FROM jsonb_array_elements($3::jsonb) AS e`,
+        [jobId, ctx.tenant.id, JSON.stringify(rows)]
+      );
     }
   );
 }
 
-export async function commitImportJobAction(jobId: string) {
+/** The reason is returned, not thrown, because the app hides thrown errors from the screen. */
+export async function commitImportJobAction(
+  jobId: string
+): Promise<{ ok: true; committed_rows: number } | { ok: false; error: string }> {
   const ctx = await getServerSessionContext();
   assertAccess(ctx, "stock.bulk_import", { isMutation: true });
 
-  const result = await withTenantTx(
-    { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
-    async (client) => {
-      const res = await client.query<{ out: { committed_rows: number } }>(
-        "SELECT public.bulk_upsert_stock_atomic($1, $2, $3) AS out",
-        [ctx.tenant.id, jobId, ctx.user.id]
-      );
-      return res.rows[0].out;
-    }
-  );
-
-  revalidatePath("/dashboard/stock");
-  return result;
+  try {
+    const result = await withTenantTx(
+      { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+      async (client) => {
+        const res = await client.query<{ out: { committed_rows: number } }>(
+          "SELECT public.bulk_upsert_stock_atomic($1, $2, $3) AS out",
+          [ctx.tenant.id, jobId, ctx.user.id]
+        );
+        return res.rows[0].out;
+      }
+    );
+    revalidatePath("/dashboard/stock");
+    return { ok: true, committed_rows: result.committed_rows };
+  } catch (err) {
+    const { constraint, detail, message } = err as { constraint?: string; detail?: string; message?: string };
+    // Postgres says: Key (tenant_id, barcode)=(<shop>, <barcode>) already exists.
+    const barcode = /=\([^,]+, (.*)\) already/.exec(detail ?? "")?.[1];
+    return {
+      ok: false,
+      error:
+        constraint === "uq_variants_barcode"
+          ? `Barcode ${barcode ?? ""} is used by two different items. Nothing was imported.`
+          : `Nothing was imported: ${message ?? "the file could not be saved."}`,
+    };
+  }
 }
 
 export async function recordProductionBatchAction(input: {
@@ -838,7 +857,7 @@ export async function getSupplierHistoryAction(supplierId: string) {
          FROM public.purchase_orders
          WHERE supplier_id = $1 AND tenant_id = $2
          ORDER BY created_at DESC
-         LIMIT 50`,
+         LIMIT ${historyLimit(50)}`,
         [supplierId, ctx.tenant.id]
       );
       return res.rows;
@@ -992,7 +1011,7 @@ export async function getCustomerHistoryAction(customerId: string) {
          FROM public.invoices
          WHERE tenant_id = $1 AND customer_id = $2
          ORDER BY created_at DESC
-         LIMIT 50`,
+         LIMIT ${historyLimit(50)}`,
         [ctx.tenant.id, customerId]
       );
       return res.rows;

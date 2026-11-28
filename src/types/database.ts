@@ -11,6 +11,7 @@ export type VerticalKey = "footwear" | "apparel" | "electronics" | "fmcg" | "har
 export type PriceDisplayMode = "retail" | "wholesale" | "hide";
 export type EnquiryChannel = "inbox" | "whatsapp" | "both";
 export type ProductionStage = "cutting" | "stitching" | "lasting" | "finishing" | "packed";
+export type KycStatus = "pending" | "approved" | "rejected";
 
 export interface PosUiConfig {
   layout: "grid" | "list";
@@ -138,6 +139,25 @@ export interface TenantRow {
   revision_retention_days?: number;
   storage_used_bytes: number;
   amc_renewal_date: string | null;
+  yearly_renewal_price?: number | string | null;
+  renewal_notes?: string | null;
+  desktop_machine_code?: string | null;
+  /** Which product this business uses: the web app or the Windows app. */
+  app_channel?: "web" | "desktop";
+  desktop_machine_id?: string | null;
+  desktop_last_seen_at?: string | null;
+  desktop_app_version?: string | null;
+  grace_until?: string | null;
+  payment_status?: "paid" | "unpaid" | "partial";
+  last_paid_at?: string | null;
+  last_paid_amount?: number | string | null;
+  kyc_status?: KycStatus;
+  kyc_phone?: string | null;
+  kyc_gstin?: string | null;
+  kyc_address?: string | null;
+  kyc_submitted_at?: string | null;
+  kyc_reviewed_at?: string | null;
+  kyc_rejection_reason?: string | null;
   feature_overrides: Partial<Record<FeatureKey, boolean>>;
   brand_config: BrandConfig;
   tax_config: TaxConfig;
@@ -148,6 +168,7 @@ export interface TenantRow {
   access_block_amount?: number | string | null;
   access_block_contact?: string | null;
   access_blocked_at?: string | null;
+  deleted_at?: string | null;
   created_at: string;
 }
 
@@ -170,6 +191,8 @@ export interface ProfileRow {
   access_block_amount?: number | string | null;
   access_block_contact?: string | null;
   access_blocked_at?: string | null;
+  last_login_at?: string | null;
+  deleted_at?: string | null;
   created_at: string;
 }
 
@@ -212,6 +235,8 @@ export interface SessionContext {
   permissions: Record<PermissionKey, boolean>;
   enabledFeatures: Record<FeatureKey, boolean>;
   impersonation: ImpersonationState | null;
+  /** A Windows app customer signed in on the web, where their plan does not apply. */
+  wrongApp?: boolean;
   /** Set while a payment block applies. Support sessions are never blocked. */
   accessBlock?: AccessBlock | null;
 }

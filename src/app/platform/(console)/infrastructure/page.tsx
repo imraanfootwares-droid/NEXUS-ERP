@@ -1,12 +1,12 @@
-import { Download, HardDrive, Server } from "lucide-react";
+import { HardDrive, Server } from "lucide-react";
 import { KpiGrid } from "@/components/ui/kpi-grid";
-import { Badge, Card, CardContent, CardHeader } from "@/components/ui/primitives";
+import { Card, CardContent, CardHeader } from "@/components/ui/primitives";
 import { checkDbHealth, withPlatformTx } from "@/lib/db";
 import { env } from "@/lib/env";
 import { checkStorageHealth } from "@/lib/storage/s3-client";
-import { CopySnippetButton } from "@/app/platform/_client";
 import { DataExportCard } from "@/components/ui/data-export-card";
 import { BACKUP_INTERVAL_HOURS, readBackupHealth } from "@/lib/backups/scheduler";
+import { DesktopReleasesPanel } from "@/components/platform/desktop-releases-panel";
 import { BackupHealthCard } from "./_backup-health-card";
 import { TenantHealthRows } from "./_tenant-health-rows";
 
@@ -37,52 +37,17 @@ export default async function PlatformInfrastructurePage() {
     }),
   ]);
 
-  const appUrl = env.NEXT_PUBLIC_APP_URL || "https://erp.yourdomain.in";
-  const customDomains = info.tenants.filter((t) => Boolean(t.custom_domain)).map((t) => t.custom_domain!);
-
-  const caddyfile = `# Auto-generated Caddyfile for VPS (automatic Let's Encrypt HTTPS)
-{
-  on_demand_tls {
-    ask ${appUrl}/api/platform
-  }
-}
-
-${env.NEXT_PUBLIC_APP_DOMAIN || "erp.yourdomain.in"} {
-  reverse_proxy app:3000
-}
-
-:443 {
-  tls {
-    on_demand
-  }
-  reverse_proxy app:3000
-}`;
-
-  const crontab = `# Daily 02:00 AM IST backup job on VPS
-30 20 * * * curl -fsS -H "Authorization: Bearer YOUR_CRON_SECRET" ${appUrl}/api/cron/daily-backup >/dev/null 2>&1`;
-
   const neonMb = ((dbHealth.sizeBytes ?? 0) / (1024 * 1024)).toFixed(2);
   const r2PubMb = (storageHealth.publicTotalBytes / (1024 * 1024)).toFixed(2);
   const r2PrivMb = (storageHealth.privateTotalBytes / (1024 * 1024)).toFixed(2);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1>
-            Infrastructure, Free-Tier Meters &amp; VPS Migration
-          </h1>
-          <p className="mt-0.5 text-[12.5px] text-[#77777d]">
-            Live Neon + Cloudflare R2 health and 1-click VPS transition tools.
-          </p>
-        </div>
-        <a
-          href="/api/platform"
-          className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-        >
-          <Download className="h-4 w-4" />
-          Download Full Platform Migration Export
-        </a>
+      <div>
+        <h1>Infrastructure &amp; backups</h1>
+        <p className="mt-0.5 text-[12.5px] text-[#77777d]">
+          Database and file storage health, backups, and a download of all your data.
+        </p>
       </div>
 
       <KpiGrid
@@ -97,7 +62,7 @@ ${env.NEXT_PUBLIC_APP_DOMAIN || "erp.yourdomain.in"} {
           {
             label: "R2 Public Bucket",
             value: `${r2PubMb} MB`,
-            subtext: "Compressed WebP images & logos",
+            subtext: "Compressed images & logos",
             tone: storageHealth.ok ? "info" : "warning",
             icon: <HardDrive className="h-4 w-4" />,
           },
@@ -119,17 +84,20 @@ ${env.NEXT_PUBLIC_APP_DOMAIN || "erp.yourdomain.in"} {
 
       <BackupHealthCard health={backupHealth} intervalHours={BACKUP_INTERVAL_HOURS} />
 
+      {/* Only shown once a release server for Windows app updates is connected. */}
+      {process.env.NEXUS_UPDATE_URL || env.NEXUS_LICENSE_SERVER_URL ? <DesktopReleasesPanel /> : null}
+
       <DataExportCard endpoint="/api/platform/export" title="Export All Platform Data" />
 
       <Card>
         <CardHeader>
-          <h3 className="text-sm font-semibold text-slate-900">Per-Tenant Storage &amp; Backup Health</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Storage &amp; last backup by customer</h3>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
-                <th className="p-2.5">Tenant</th>
+                <th className="p-2.5">Customer</th>
                 <th className="p-2.5">Custom Domain</th>
                 <th className="p-2.5">R2 Media Used</th>
                 <th className="p-2.5">Last Backup</th>
@@ -142,33 +110,6 @@ ${env.NEXT_PUBLIC_APP_DOMAIN || "erp.yourdomain.in"} {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">
-              VPS Caddyfile ({customDomains.length} custom domains)
-            </h3>
-            <CopySnippetButton text={caddyfile} />
-          </CardHeader>
-          <CardContent>
-            <pre className="rounded-lg bg-slate-950 p-3 text-[11px] text-sky-300 overflow-x-auto">
-              {caddyfile}
-            </pre>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">VPS Linux Crontab (Daily Backup)</h3>
-            <CopySnippetButton text={crontab} />
-          </CardHeader>
-          <CardContent>
-            <pre className="rounded-lg bg-slate-950 p-3 text-[11px] text-emerald-300 overflow-x-auto">
-              {crontab}
-            </pre>
-          </CardContent>
-        </Card>
-      </div>
     </div>
   );
 }

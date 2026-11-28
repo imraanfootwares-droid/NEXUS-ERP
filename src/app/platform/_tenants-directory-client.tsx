@@ -2,12 +2,25 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, ExternalLink } from "lucide-react";
-import { FEATURE_KEYS, TIER_META, type FeatureKey, type TierKey } from "@/lib/constants/saas";
-import { isFeatureEnabled } from "@/lib/auth/access";
-import { ProvisionTenantModal } from "@/app/platform/_client";
-import { DataTable, type ColumnDef } from "@/components/ui/data-table";
-import { Segmented, StatTray, StatusPill } from "@/components/ui/spark";
+import { useRouter } from "next/navigation";
+import { ArrowRight, ChevronDown, Globe, Monitor, Search } from "lucide-react";
+import { toast } from "sonner";
+import { setCustomerPlanAction } from "@/actions/customer-control";
+import { KycDetails, type KycQueueItem } from "@/components/platform/kyc-approval-queue";
+import { PeopleAccessList, type Person } from "@/components/platform/people-access";
+import { TierChangeDialog, TierToggle, shortTier, tierName } from "@/components/platform/tier-toggle";
+import { Paged } from "@/components/ui/pagination";
+import { Input } from "@/components/ui/primitives";
+import { StatusPill } from "@/components/ui/spark";
+import { TIER_META, type FeatureKey, type TierKey } from "@/lib/constants/saas";
+import {
+  APP_CHANNEL_LABEL,
+  formatDay,
+  getCustomerState,
+  type AppChannel,
+} from "@/lib/platform/customer-state";
+import { getRenewalCountdown } from "@/lib/platform/renewal-status";
+import type { KycStatus } from "@/types/database";
 
 export interface DirectoryTenantRow {
   id: string;
@@ -16,195 +29,300 @@ export interface DirectoryTenantRow {
   vertical_key: string;
   tier: TierKey;
   status: string;
+  app_channel?: AppChannel;
+  access_blocked?: boolean;
+  grace_until?: string | null;
+  desktop_last_seen_at?: string | null;
+  desktop_machine_code?: string | null;
+  kyc_status?: KycStatus;
+  kyc_phone?: string | null;
+  kyc_gstin?: string | null;
+  kyc_address?: string | null;
+  kyc_rejection_reason?: string | null;
+  deleted_at?: string | null;
   custom_domain: string | null;
-  max_users: number;
-  max_branches: number;
-  storage_used_bytes: string;
-  max_storage_mb: number;
-  user_count: string;
-  branch_count: string;
+  amc_renewal_date?: string | null;
+  yearly_renewal_price?: number | null;
+  payment_status?: "paid" | "unpaid" | "partial";
+  total_collected?: number;
   feature_overrides: Partial<Record<FeatureKey, boolean>> | null;
 }
 
-const STATUS_OPTIONS = ["All", "Active", "Suspended"] as const;
-const TIER_OPTIONS = ["All Tiers", "T1", "T2", "T3", "T4"] as const;
+const FILTERS = [
+  { id: "all", label: "All" },
+  { id: "web", label: "Web app" },
+  { id: "desktop", label: "Windows app" },
+  { id: "approval", label: "Needs approval" },
+  { id: "due", label: "Due / overdue" },
+  { id: "blocked", label: "Blocked" },
+  { id: "archived", label: "Archived" },
+] as const;
 
-function Meter({ used, max, unit }: { used: number; max: number; unit?: string }) {
-  const pct = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
-  return (
-    <span className="block w-24">
-      <span className="block font-mono text-[11.5px] tabular-nums text-[#27272a]">
-        {used} <span className="text-[#a3a3a8]">/ {max}{unit ? ` ${unit}` : ""}</span>
-      </span>
-      <span className="mt-1 block h-[3px] overflow-hidden rounded-full bg-[#ececee]">
-        <span
-          className={`block h-full rounded-full ${pct >= 90 ? "bg-rose-500" : "bg-[#171717]"}`}
-          style={{ width: `${pct}%` }}
-        />
-      </span>
-    </span>
-  );
+type FilterId = (typeof FILTERS)[number]["id"];
+
+const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+const channelOf = (t: DirectoryTenantRow): AppChannel => t.app_channel ?? "web";
+const priceOf = (t: DirectoryTenantRow) => Number(t.yearly_renewal_price ?? TIER_META[t.tier].priceInr);
+
+function matches(t: DirectoryTenantRow, filter: FilterId): boolean {
+  if (filter === "archived") return Boolean(t.deleted_at);
+  if (t.deleted_at) return false;
+  if (filter === "all") return true;
+  if (filter === "web" || filter === "desktop") return channelOf(t) === filter;
+  const state = getCustomerState(t);
+  if (filter === "approval") return state.key === "kyc_pending" || state.key === "kyc_rejected";
+  if (filter === "blocked") return state.key === "blocked" || state.key === "locked_overdue";
+  const cd = getRenewalCountdown(t.amc_renewal_date);
+  return cd.status === "overdue" || cd.status === "due_today" || cd.status === "due_soon";
 }
 
-export function TenantsDirectoryClient({ tenants }: { tenants: DirectoryTenantRow[] }) {
-  const [status, setStatus] = useState<(typeof STATUS_OPTIONS)[number]>("All");
-  const [tier, setTier] = useState<(typeof TIER_OPTIONS)[number]>("All Tiers");
+/** Every customer and their people in one list. */
+export function TenantsDirectoryClient({
+  tenants,
+  people,
+  initialFilter,
+}: {
+  tenants: DirectoryTenantRow[];
+  people: Person[];
+  initialFilter?: string;
+}) {
+  const router = useRouter();
+  const [filter, setFilter] = useState<FilterId>(FILTERS.find((f) => f.id === initialFilter)?.id ?? "all");
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [planChange, setPlanChange] = useState<{ tenant: DirectoryTenantRow; to: TierKey } | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const stats = useMemo(
-    () => ({
-      active: tenants.filter((t) => t.status === "active").length,
-      users: tenants.reduce((acc, t) => acc + Number(t.user_count || 0), 0),
-      overrides: tenants.reduce((acc, t) => acc + Object.keys(t.feature_overrides ?? {}).length, 0),
-      mb: tenants.reduce((acc, t) => acc + Number(t.storage_used_bytes || 0) / (1024 * 1024), 0),
-    }),
-    [tenants]
-  );
+  const peopleByTenant = useMemo(() => {
+    const map = new Map<string, Person[]>();
+    for (const p of people) {
+      if (!p.tenant_id) continue;
+      map.set(p.tenant_id, [...(map.get(p.tenant_id) ?? []), p]);
+    }
+    return map;
+  }, [people]);
 
-  const filtered = tenants.filter(
-    (t) =>
-      (status === "All" || t.status === status.toLowerCase()) &&
-      (tier === "All Tiers" || t.tier === tier.replace("T", "tier_"))
-  );
+  const query = search.trim().toLowerCase();
+  const visible = tenants.filter((t) => {
+    if (!matches(t, filter)) return false;
+    if (!query) return true;
+    const haystack = [t.name, t.slug, t.custom_domain, t.desktop_machine_code, t.kyc_phone];
+    for (const p of peopleByTenant.get(t.id) ?? []) haystack.push(p.full_name, p.email, p.username);
+    return haystack.some((v) => v?.toLowerCase().includes(query));
+  });
 
-  const moduleCount = (t: DirectoryTenantRow) =>
-    FEATURE_KEYS.filter((k) => isFeatureEnabled({ tier: t.tier, feature_overrides: t.feature_overrides ?? {} }, k)).length;
+  const live = tenants.filter((t) => !t.deleted_at);
+  const collected = tenants.reduce((sum, t) => sum + Number(t.total_collected || 0), 0);
+  const expected = live
+    .filter((t) => !t.access_blocked && t.status === "active")
+    .reduce((sum, t) => sum + priceOf(t), 0);
 
-  const columns: ColumnDef<DirectoryTenantRow>[] = [
-    {
-      key: "name",
-      header: "Workspace",
-      mobilePrimary: true,
-      sortValue: (t) => t.name.toLowerCase(),
-      render: (t) => (
-        <Link href={`/platform/tenants/${t.id}`} className="group flex items-center gap-2.5">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#171717] text-[10px] font-semibold text-white">
-            {t.name.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "NX"}
-          </span>
-          <span className="min-w-0 leading-tight">
-            <span className="block truncate font-medium text-[#171717] group-hover:underline">{t.name}</span>
-            <span className="block truncate font-mono text-[10.5px] text-[#a3a3a8]">/{t.slug}</span>
-          </span>
-        </Link>
-      ),
-    },
-    {
-      key: "vertical",
-      header: "Vertical",
-      sortValue: (t) => t.vertical_key,
-      render: (t) => <span className="capitalize text-[#55555b]">{t.vertical_key}</span>,
-    },
-    {
-      key: "status",
-      header: "Status",
-      sortValue: (t) => t.status,
-      render: (t) => <StatusPill tone={t.status === "active" ? "success" : "danger"}>{t.status}</StatusPill>,
-    },
-    {
-      key: "tier",
-      header: "Plan",
-      sortValue: (t) => t.tier,
-      render: (t) => (
-        <span className="block leading-tight">
-          <span className="block font-mono text-[11.5px] font-medium text-[#171717]">{t.tier.replace("tier_", "Tier ")}</span>
-          <span className="block max-w-36 truncate text-[10.5px] text-[#77777d]">{TIER_META[t.tier].name.split("—")[1]?.trim()}</span>
-        </span>
-      ),
-    },
-    {
-      key: "modules",
-      header: "Modules",
-      sortValue: moduleCount,
-      render: (t) => (
-        <span className="font-mono tabular-nums">
-          {moduleCount(t)}
-          <span className="text-[#a3a3a8]">/{FEATURE_KEYS.length}</span>
-        </span>
-      ),
-    },
-    {
-      key: "seats",
-      header: "Seats",
-      sortValue: (t) => Number(t.user_count),
-      render: (t) => <Meter used={Number(t.user_count || 0)} max={t.max_users} />,
-    },
-    {
-      key: "branches",
-      header: "Branches",
-      sortValue: (t) => Number(t.branch_count),
-      render: (t) => <Meter used={Number(t.branch_count || 0)} max={t.max_branches} />,
-    },
-    {
-      key: "storage",
-      header: "Storage",
-      sortValue: (t) => Number(t.storage_used_bytes),
-      render: (t) => (
-        <Meter
-          used={Number((Number(t.storage_used_bytes || 0) / (1024 * 1024)).toFixed(1))}
-          max={t.max_storage_mb}
-          unit="MB"
-        />
-      ),
-    },
-    {
-      key: "actions",
-      header: "Actions",
-      hideOnMobile: true,
-      className: "text-right",
-      render: (t) => (
-        <span className="inline-flex items-center gap-1">
-          <Link
-            href={`/s/${t.slug}`}
-            target="_blank"
-            title="Open storefront"
-            aria-label={`Open ${t.name} storefront`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#55555b] shadow-[0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#f4f4f5]"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
-          <Link
-            href={`/platform/tenants/${t.id}`}
-            title="Manage workspace"
-            aria-label={`Manage ${t.name}`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#55555b] shadow-[0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#171717] hover:text-white"
-          >
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </span>
-      ),
-    },
-  ];
+  const savePlan = async () => {
+    if (!planChange) return;
+    setBusy(true);
+    try {
+      const res = await setCustomerPlanAction(planChange.tenant.id, planChange.to);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      toast.success(`${planChange.tenant.name} is now on ${shortTier(planChange.to)}.`);
+      setPlanChange(null);
+      router.refresh();
+    } catch {
+      toast.error("Could not reach the server. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="space-y-3.5">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <h1>Tenant Workspaces</h1>
-        <ProvisionTenantModal />
+    <div className="space-y-3">
+      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        <div role="group" aria-label="Show customers" className="no-scrollbar flex max-w-full gap-0.5 overflow-x-auto rounded-full bg-[#f1f1f2] p-[3px]">
+          {FILTERS.map((f) => {
+            const count = tenants.filter((t) => matches(t, f.id)).length;
+            const active = filter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setFilter(f.id)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                  active ? "bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,.08),0_0_0_1px_rgba(0,0,0,.03)]" : "text-[#77777d] hover:text-[#171717]"
+                }`}
+              >
+                {f.label}
+                <span className={`font-mono text-[10.5px] ${count > 0 && (f.id === "approval" || f.id === "blocked") ? "font-semibold text-rose-600" : "text-[#a3a3a8]"}`}>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="relative w-full lg:max-w-72">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-[#a3a3a8]" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search business, person or phone"
+            aria-label="Search customers"
+            className="!pl-8"
+          />
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTray label="Active Workspaces" value={stats.active} unit={`of ${tenants.length}`} footnote="Live on the platform" />
-        <StatTray label="Provisioned Users" value={stats.users} unit="Users" footnote="Across all workspaces" />
-        <StatTray label="Module Overrides" value={stats.overrides} unit="Flags" footnote="Custom plan changes" />
-        <StatTray label="Cloud Storage" value={stats.mb.toFixed(1)} unit="MB" footnote="Total used" />
-      </div>
+      <p className="text-[11.5px] text-[#77777d]">
+        Collected {inr(collected)} · {inr(expected)} per year expected
+      </p>
 
-      <DataTable
-        data={filtered}
-        columns={columns}
-        rowKey={(t) => t.id}
-        pageSize={12}
-        searchPlaceholder="Search name, slug, vertical, domain..."
-        searchFilter={(t, q) =>
-          [t.name, t.slug, t.vertical_key, t.custom_domain ?? ""].some((v) => v.toLowerCase().includes(q))
-        }
-        emptyMessage={tenants.length === 0 ? "No workspaces yet. Add your first client." : "No workspaces match these filters."}
-        actions={
-          <>
-            <Segmented label="Filter by status" options={STATUS_OPTIONS} value={status} onChange={setStatus} />
-            <Segmented label="Filter by plan" options={TIER_OPTIONS} value={tier} onChange={setTier} />
-          </>
-        }
-      />
+      {visible.length === 0 ? (
+        <div className="ui-tray">
+          <p className="ui-surface px-4 py-10 text-center text-[13px] text-[#77777d]">
+            {tenants.length === 0 ? "No customers yet. Add your first one." : "No customers match."}
+          </p>
+        </div>
+      ) : (
+        <Paged items={visible} size={12}>
+          {(rows) => (
+            <ul className="space-y-2">
+              {rows.map((t) => {
+                const state = getCustomerState(t);
+                const channel = channelOf(t);
+                const countdown = getRenewalCountdown(t.amc_renewal_date);
+                const team = (peopleByTenant.get(t.id) ?? []).filter((p) => !p.deleted_at);
+                const waiting = !t.deleted_at && (t.kyc_status === "pending" || t.kyc_status === "rejected");
+                const expanded = open[t.id] ?? visible.length === 1;
+                const owner = team.find((p) => p.role === "owner");
+                return (
+                  <li key={t.id} className="ui-tray">
+                    <div className="ui-surface">
+                      <div className="flex flex-col gap-3 p-3 xl:flex-row xl:items-center">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? "Hide" : "Show"} people in ${t.name}`}
+                          onClick={() => setOpen((prev) => ({ ...prev, [t.id]: !expanded }))}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                        >
+                          <ChevronDown className={`h-4 w-4 shrink-0 text-[#a3a3a8] transition-transform ${expanded ? "" : "-rotate-90"}`} />
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#171717] text-[11px] font-semibold text-white">
+                            {t.name.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "NX"}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-[13.5px] font-semibold text-[#171717]">{t.name}</span>
+                              <StatusPill tone={channel === "desktop" ? "warning" : "neutral"}>
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                                  {channel === "desktop" ? <Monitor className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
+                                  {APP_CHANNEL_LABEL[channel]}
+                                </span>
+                              </StatusPill>
+                              <span title={state.detail} suppressHydrationWarning>
+                                <StatusPill tone={state.tone}>{state.label}</StatusPill>
+                              </span>
+                            </span>
+                            <span className="block truncate text-[11px] text-[#77777d]">
+                              {team.length} {team.length === 1 ? "person" : "people"}
+                              {owner ? ` · ${owner.full_name}` : ""}
+                            </span>
+                          </span>
+                        </button>
+
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pl-6 xl:pl-0">
+                          <div className="min-w-28 leading-tight" suppressHydrationWarning>
+                            <span className="block text-[10.5px] text-[#a3a3a8]">Renewal</span>
+                            <span className={`block text-xs font-semibold ${countdown.tone === "danger" ? "text-rose-700" : countdown.tone === "warning" ? "text-amber-700" : "text-[#171717]"}`}>
+                              {countdown.status === "unset" ? "No date" : countdown.label}
+                            </span>
+                            {t.amc_renewal_date ? (
+                              <span className="block text-[10.5px] text-[#77777d]">{formatDay(t.amc_renewal_date)}</span>
+                            ) : null}
+                          </div>
+                          <div className="min-w-24 leading-tight">
+                            <span className="block text-[10.5px] text-[#a3a3a8]">Yearly</span>
+                            <span className="block font-mono text-xs font-semibold text-[#171717]">{inr(priceOf(t))}</span>
+                            <span
+                              className={`block text-[10.5px] font-medium ${
+                                t.payment_status === "paid" ? "text-emerald-700" : t.payment_status === "partial" ? "text-amber-700" : "text-rose-700"
+                              }`}
+                            >
+                              {t.payment_status === "paid" ? "Paid" : t.payment_status === "partial" ? "Part paid" : "Unpaid"}
+                            </span>
+                          </div>
+                          <div className="leading-tight">
+                            <span className="mb-0.5 block text-[10.5px] text-[#a3a3a8]">Plan · {tierName(t.tier)}</span>
+                            <TierToggle
+                              label={`Plan for ${t.name}`}
+                              value={t.tier}
+                              disabled={busy || Boolean(t.deleted_at)}
+                              onSelect={(to) => setPlanChange({ tenant: t, to })}
+                            />
+                          </div>
+                          <Link
+                            href={`/platform/tenants/${t.id}`}
+                            className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-[#171717] px-3 text-xs font-semibold text-white hover:bg-[#2a2a2a]"
+                          >
+                            Manage <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        </div>
+                      </div>
+
+                      {waiting ? (
+                        <div className="border-t border-amber-200 bg-amber-50/50 px-4 py-3">
+                          <KycDetails
+                            item={
+                              {
+                                id: t.id,
+                                name: t.name,
+                                slug: t.slug,
+                                vertical_key: t.vertical_key,
+                                tier: t.tier,
+                                kyc_status: t.kyc_status!,
+                                app_channel: channel,
+                                kyc_phone: t.kyc_phone ?? null,
+                                kyc_gstin: t.kyc_gstin ?? null,
+                                kyc_address: t.kyc_address ?? null,
+                                kyc_submitted_at: null,
+                                kyc_rejection_reason: t.kyc_rejection_reason ?? null,
+                                owner_name: owner?.full_name ?? null,
+                                owner_email: owner?.email ?? null,
+                              } satisfies KycQueueItem
+                            }
+                          />
+                        </div>
+                      ) : null}
+
+                      {expanded ? (
+                        <div className="border-t border-[#f1f1f2] bg-[#fcfcfc] px-4">
+                          <PeopleAccessList tenant={t} people={team} />
+                        </div>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Paged>
+      )}
+
+      {planChange ? (
+        <TierChangeDialog
+          busy={busy}
+          change={{
+            who: `${planChange.tenant.name} (whole business)`,
+            from: planChange.tenant.tier,
+            to: planChange.to,
+            features: planChange.tenant.feature_overrides,
+            isPlan: true,
+            planTier: planChange.tenant.tier,
+          }}
+          onCancel={() => setPlanChange(null)}
+          onConfirm={() => void savePlan()}
+        />
+      ) : null}
     </div>
   );
 }

@@ -69,7 +69,7 @@ export default async function PartyLedgerPage({
            JOIN public.products p ON p.id = pv.product_id
            WHERE pv.tenant_id = $1 AND pv.is_active = true AND p.is_active = true
            ORDER BY p.name, pv.sku
-           LIMIT 3000`,
+           LIMIT 100000`,
           [ctx.tenant!.id]
         );
         catalog = v.rows;

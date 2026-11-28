@@ -12,8 +12,8 @@ export default function SuspendedPage() {
         </div>
         <h1 className="text-lg font-bold text-slate-900">Account Temporarily Suspended</h1>
         <p className="text-sm text-slate-600 mt-2">
-          Your business workspace has been paused by the Nexus ERP administrator. Your data and
-          daily backups remain safely preserved.
+          Your business workspace has been paused by the Nexus ERP administrator. Pausing does not
+          delete your data.
         </p>
         <div className="mt-5 flex justify-center gap-3">
           <Link

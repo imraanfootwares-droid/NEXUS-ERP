@@ -124,7 +124,7 @@ export function PurchaseBillAiScanner({
           </span>
           <div className="min-w-0">
             <p className="text-xs font-bold text-[#171717]">
-              Scan Physical Bill with Free AI (₹0 Cost)
+              Scan Physical Bill with your AI tool
             </p>
             <p className="text-[11px] text-[#77777d]">
               Copy prompt → upload bill photo to ChatGPT, Gemini, AI Studio or DeepSeek → paste reply to auto-fill stock.
@@ -182,7 +182,7 @@ export function PurchaseBillAiScanner({
           {/* Step 2: 1-Click Free Vision AI Chats */}
           <div className="space-y-2 border-t border-[#f1f1f3] pt-3">
             <p className="font-semibold text-[#171717]">
-              Step 2 · Open Any Free AI Chat, Upload Your Bill Photo &amp; Paste the Prompt
+              Step 2 · Open your AI chat, upload your bill photo &amp; paste the prompt
             </p>
             <div className="flex flex-wrap gap-1.5">
               {FREE_VISION_AI_CHATS.map((tool) => (

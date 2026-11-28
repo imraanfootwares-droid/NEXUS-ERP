@@ -24,6 +24,7 @@ export function StockImportClient({
   const [validRows, setValidRows] = useState<ParsedStockRow[]>([]);
   const [errors, setErrors] = useState<Array<{ rowNo: number; message: string }>>([]);
   const [busy, setBusy] = useState(false);
+  const [staged, setStaged] = useState(0);
 
   const downloadTemplate = () => {
     const bytes = buildStockTemplateWorkbook(axisNames, customFieldKeys, "Pair");
@@ -39,15 +40,28 @@ export function StockImportClient({
   };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
-    const parsed = parseStockRows(json, axisNames, customFieldKeys, "Pair");
-    setValidRows(parsed.validRows);
-    setErrors(parsed.errors);
+    try {
+      // CSV is read as UTF-8 text, so Hindi names and barcodes starting with 0 stay as typed.
+      const wb = /\.csv$/i.test(file.name)
+        ? XLSX.read(await file.text(), { type: "string", raw: true })
+        : XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
+      const parsed = parseStockRows(json, axisNames, customFieldKeys, "Pair");
+      setValidRows(parsed.validRows);
+      setErrors(parsed.errors);
+      if (json.length === 0) toast.error("This file has no rows.");
+    } catch {
+      setValidRows([]);
+      setErrors([]);
+      toast.error("This file could not be read. Save it as .xlsx or .csv and try again.");
+    } finally {
+      // So the same file can be chosen again after correcting it.
+      input.value = "";
+    }
   };
 
   const commitImport = async () => {
@@ -61,14 +75,20 @@ export function StockImportClient({
           payload: r as unknown as Record<string, unknown>,
         }));
         await stageImportChunkAction(jobId, chunk);
+        setStaged(Math.min(validRows.length, i + 500));
       }
       const res = await commitImportJobAction(jobId);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
       toast.success(`Imported ${res.committed_rows} rows atomically!`);
       router.push("/dashboard/stock");
       router.refresh();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Import rolled back due to error");
+    } catch {
+      toast.error("The import did not finish, so nothing was added. Please try again.");
     } finally {
+      setStaged(0);
       setBusy(false);
     }
   };
@@ -98,9 +118,10 @@ export function StockImportClient({
           {errors.length > 0 && (
             <Alert variant="danger" title={`${errors.length} Row Validation Error(s)`}>
               <ul className="list-disc pl-4 text-xs space-y-0.5 max-h-32 overflow-y-auto">
-                {errors.map((er, i) => (
+                {errors.slice(0, 200).map((er, i) => (
                   <li key={i}>Row {er.rowNo}: {er.message}</li>
                 ))}
+                {errors.length > 200 && <li>…and {errors.length - 200} more.</li>}
               </ul>
             </Alert>
           )}
@@ -111,7 +132,7 @@ export function StockImportClient({
                 <strong>{validRows.length}</strong> valid rows ready to commit atomically.
               </div>
               <Button onClick={commitImport} disabled={busy || errors.length > 0}>
-                {busy ? "Committing..." : "Commit All Rows"}
+                {busy ? (staged < validRows.length ? `Uploading ${staged} of ${validRows.length}...` : "Saving...") : "Commit All Rows"}
               </Button>
             </div>
           )}

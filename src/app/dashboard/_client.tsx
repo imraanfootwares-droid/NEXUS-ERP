@@ -273,7 +273,7 @@ export function DashboardAnalyticsClient({
         </>
       )}
 
-      {stockValuation && (() => {
+      {stockEnabled && stockValuation && (() => {
         const LOW_LIMIT = 15;
         const ranked = [...stockValuation.products].sort((a, b) => a.stock_qty - b.stock_qty);
         const redItems = ranked.filter((p) => p.stock_qty <= 0);
@@ -375,7 +375,8 @@ export function DashboardAnalyticsClient({
                   No products in this stock status.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                // Cards keep a compact width, so one product on a wide screen is not stretched across it.
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3 lg:grid-cols-[repeat(auto-fill,minmax(260px,320px))]">
                   {shown.slice(0, 12).map((p) => {
                     const status = p.stock_qty <= 0 ? "red" : p.stock_qty <= LOW_LIMIT ? "yellow" : "green";
                     const metaLine = [p.model_code, p.category, p.brand, p.hsn_code ? `HSN ${p.hsn_code}` : null]

@@ -20,8 +20,10 @@ import { toast } from "sonner";
 import {
   confirmProductImageAction,
   createQuickCatalogueItemAction,
+  listPhotosToPrepareAction,
   removeProductImageAction,
   toggleProductWebFlagsAction,
+  updateCatalogueSettingsAction,
   updateStorefrontConfigAction,
 } from "@/actions/storefront";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
@@ -52,17 +54,18 @@ type StorefrontProductRow = {
   gallery_urls: Array<{ key: string; thumbUrl: string | null }>;
 };
 
+/** The Website tab and the PDF Catalogue tab: same products, different controls. */
 export function StorefrontHubClient({
   tenant,
   products,
-  webEnabled,
-  catEnabled,
+  mode,
 }: {
   tenant: TenantRow;
   products: StorefrontProductRow[];
-  webEnabled: boolean;
-  catEnabled: boolean;
+  mode: "website" | "catalogue";
 }) {
+  const webEnabled = mode === "website";
+  const catEnabled = mode === "catalogue";
   const router = useRouter();
   const cfg = tenant.storefront_config;
 
@@ -86,7 +89,7 @@ export function StorefrontHubClient({
   const [copiedTarget, setCopiedTarget] = useState<"web" | "catalogue" | null>(null);
 
   // Folded panels (collapsed by default so the page stays clean and focused)
-  const [openPanel, setOpenPanel] = useState<"none" | "website" | "pdf">("none");
+  const [openPanel, setOpenPanel] = useState<"none" | "website" | "pdf">(mode === "catalogue" ? "pdf" : "none");
 
   // Table filter using our custom Select dropdown
   const [visibilityFilter, setVisibilityFilter] = useState<"all" | "shown" | "hidden" | "new">("all");
@@ -137,6 +140,30 @@ export function StorefrontHubClient({
     }
   };
 
+  const [preparing, setPreparing] = useState(false);
+  /** Re-saves any old photo the PDF cannot print, then downloads the catalogue. */
+  const downloadCatalogue = async (href: string) => {
+    if (preparing) return;
+    setPreparing(true);
+    try {
+      const old = await listPhotosToPrepareAction();
+      for (const photo of old) {
+        const res = await fetch(`/api/storage/photo?key=${encodeURIComponent(photo.key)}`);
+        if (!res.ok) continue;
+        const file = new File([await res.blob()], "photo.webp", { type: "image/webp" });
+        const { fullKey } = await uploadProductPhotoToStorage(file);
+        await confirmProductImageAction(photo.productId, fullKey, true, true);
+      }
+    } catch (err) {
+      toast.warning(
+        `Some older photos could not be prepared, so they may be missing from the PDF. ${err instanceof Error ? err.message : ""}`
+      );
+    } finally {
+      setPreparing(false);
+    }
+    window.location.assign(href);
+  };
+
   const publishedCount = products.filter((p) => p.is_published_web).length;
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
@@ -164,7 +191,7 @@ export function StorefrontHubClient({
               ) : (
                 <Package className="h-4 w-4 text-[#a3a3a8]" />
               )}
-              {p.gallery_urls.length > 0 && webEnabled && (
+              {p.gallery_urls.length > 0 && (
                 <button
                   type="button"
                   title="Remove cover photo"
@@ -214,18 +241,18 @@ export function StorefrontHubClient({
         </div>
       ),
     },
-    {
-      key: "status",
-      header: "Status",
-      sortValue: (p) => (p.is_published_web ? 1 : 0),
-      render: (p) => (
-        <Badge variant={p.is_published_web ? "success" : "default"}>
-          {p.is_published_web ? "Live" : "Hidden"}
-        </Badge>
-      ),
-    },
     ...(webEnabled
       ? ([
+          {
+            key: "status",
+            header: "Status",
+            sortValue: (p: StorefrontProductRow) => (p.is_published_web ? 1 : 0),
+            render: (p: StorefrontProductRow) => (
+              <Badge variant={p.is_published_web ? "success" : "default"}>
+                {p.is_published_web ? "Live" : "Hidden"}
+              </Badge>
+            ),
+          },
           {
             key: "website",
             header: "Show on Website",
@@ -239,6 +266,9 @@ export function StorefrontHubClient({
               />
             ),
           },
+        ] as ColumnDef<StorefrontProductRow>[])
+      : []),
+    ...([
           {
             key: "new_arrival",
             header: "New Arrival",
@@ -265,14 +295,14 @@ export function StorefrontHubClient({
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = "";
                     if (f) uploadPhoto(p.id, f);
                   }}
                 />
               </label>
             ),
           },
-        ] as ColumnDef<StorefrontProductRow>[])
-      : []),
+        ] as ColumnDef<StorefrontProductRow>[]),
   ];
 
   return (
@@ -311,9 +341,14 @@ export function StorefrontHubClient({
                 </Button>
                 <a
                   href={`${publicPdfPath}&download=1`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void downloadCatalogue(`${publicPdfPath}&download=1`);
+                  }}
+                  aria-busy={preparing || undefined}
                   className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-[#171717] px-3 text-xs font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,.25)] transition-colors hover:bg-[#2a2a2a]"
                 >
-                  <Download className="h-3.5 w-3.5" /> Download PDF
+                  <Download className="h-3.5 w-3.5" /> {preparing ? "Preparing photos..." : "Download PDF"}
                 </a>
               </>
             )}
@@ -467,6 +502,32 @@ export function StorefrontHubClient({
                   </p>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={savingConfig}
+                onClick={async () => {
+                  setSavingConfig(true);
+                  try {
+                    await updateCatalogueSettingsAction({
+                      catalogue_price_display: catPriceDisplay,
+                      whatsapp_number: whatsapp,
+                      show_sizes: showSizes,
+                      show_brand: showBrand,
+                      show_description: showDescription,
+                      show_carton_info: showCartonInfo,
+                    });
+                    toast.success("Catalogue settings saved!");
+                    router.refresh();
+                  } catch {
+                    toast.error("Could not save the settings.");
+                  } finally {
+                    setSavingConfig(false);
+                  }
+                }}
+              >
+                {savingConfig ? "Saving..." : "Save"}
+              </Button>
               <a
                 href={publicCataloguePath}
                 target="_blank"
@@ -475,6 +536,7 @@ export function StorefrontHubClient({
               >
                 Preview Catalogue <ExternalLink className="h-3.5 w-3.5" />
               </a>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
@@ -496,6 +558,18 @@ export function StorefrontHubClient({
               <div className="pb-1.5">
                 <Switch checked={newOnly} onCheckedChange={setNewOnly} label="Only New Arrivals" />
               </div>
+              <div className="sm:col-span-3">
+                <Label>WhatsApp number printed in the catalogue</Label>
+                <WhatsAppPhoneInput value={whatsapp} onChange={setWhatsapp} placeholder="9876543210" />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-[#ececee] bg-[#fafafa] px-3.5 py-2.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#77777d]">Show in PDF:</span>
+              <Switch checked={showSizes} onCheckedChange={setShowSizes} label="Available Sizes" />
+              <Switch checked={showBrand} onCheckedChange={setShowBrand} label="Brand Name" />
+              <Switch checked={showCartonInfo} onCheckedChange={setShowCartonInfo} label="Pcs per Carton" />
+              <Switch checked={showDescription} onCheckedChange={setShowDescription} label="Description" />
             </div>
           </div>
         )}
@@ -504,11 +578,22 @@ export function StorefrontHubClient({
       {/* Main Products Table (Reusing Dashboard DataTable styling) */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <p className="text-xs text-[#77777d]">
-            <strong className="font-semibold text-[#171717]">{publishedCount}</strong> of{" "}
-            <strong className="font-semibold text-[#171717]">{products.length}</strong> products are
-            live on your website. Turn the switch ON to show a product.
-          </p>
+          {webEnabled ? (
+            <p className="text-xs text-[#77777d]">
+              <strong className="font-semibold text-[#171717]">{publishedCount}</strong> of{" "}
+              <strong className="font-semibold text-[#171717]">{products.length}</strong> products are
+              live on your website. Turn the switch ON to show a product.
+            </p>
+          ) : (
+            <p className="text-xs text-[#77777d]">
+              <strong className="font-semibold text-[#171717]">{products.length}</strong> active products go into the PDF
+              (up to 150).{" "}
+              <strong className="font-semibold text-[#171717]">
+                {products.filter((p) => p.gallery_urls.length === 0).length}
+              </strong>{" "}
+              have no photo yet.
+            </p>
+          )}
         </div>
 
         <DataTable
@@ -525,7 +610,7 @@ export function StorefrontHubClient({
           emptyMessage="No products match this filter."
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <div className="w-44">
+              <div className={webEnabled ? "w-44" : "hidden"}>
                 <Select
                   aria-label="Filter products"
                   value={visibilityFilter}

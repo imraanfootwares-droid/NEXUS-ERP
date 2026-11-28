@@ -377,12 +377,7 @@ export function CustomersClient({
             actions={
               canManageSuppliers ? (
                 <div className="flex items-center gap-2">
-                  <Link
-                    href="/dashboard/operations"
-                    className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Record Purchase →
-                  </Link>
+                  <span className="text-[11.5px] text-[#77777d]">Open a supplier to enter a purchase bill.</span>
                   <Button size="sm" onClick={openCreateSupplier}>
                     <Plus className="h-4 w-4" /> Add Supplier
                   </Button>

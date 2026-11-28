@@ -20,6 +20,9 @@ export async function GET(request: NextRequest) {
   if (!ctx || !ctx.tenant) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (ctx.wrongApp) {
+    return NextResponse.json({ error: "This account uses the Windows app." }, { status: 403 });
+  }
   if (ctx.accessBlock) {
     return NextResponse.json({ error: "Access is paused.", blocked: true, block: ctx.accessBlock }, { status: 423 });
   }
@@ -93,6 +96,9 @@ export async function POST(request: NextRequest) {
   const ctx = await getServerSessionContext();
   if (!ctx || !ctx.tenant) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (ctx.wrongApp) {
+    return NextResponse.json({ error: "This account uses the Windows app." }, { status: 403 });
   }
   if (ctx.accessBlock) {
     return NextResponse.json({ error: "Access is paused.", blocked: true, block: ctx.accessBlock }, { status: 423 });

@@ -2,9 +2,13 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { WhatsAppBillButton } from "@/components/billing/whatsapp-bill-button";
 import { Download, Printer, Share2 } from "lucide-react";
 import { toast } from "sonner";
 import { amountInWordsIndian } from "@/lib/gst/calculator";
+import { GstParticulars } from "@/components/billing/gst-particulars";
+import { GOODS_COPIES, sharedRate, stateLabel } from "@/lib/gst/summary";
+import { INDIAN_STATES } from "@/lib/constants/saas";
 import type { BillDesignStyle, BillTemplateConfig, SellerBankDetails } from "@/types/database";
 
 export function PrintShareToolbar({
@@ -12,11 +16,14 @@ export function PrintShareToolbar({
   backLabel,
   pdfUrl,
   docTitle,
+  whatsAppInvoiceId,
 }: {
   backHref: string;
   backLabel: string;
   pdfUrl: string;
   docTitle: string;
+  /** Set for a customer bill to offer "Send on WhatsApp". */
+  whatsAppInvoiceId?: string;
 }) {
   const [sharing, setSharing] = useState(false);
 
@@ -59,6 +66,7 @@ export function PrintShareToolbar({
         >
           <Download className="h-3.5 w-3.5" /> PDF
         </a>
+        {whatsAppInvoiceId ? <WhatsAppBillButton kind="invoice" billId={whatsAppInvoiceId} /> : null}
         <button
           type="button"
           onClick={handleSharePdf}
@@ -106,6 +114,10 @@ export interface InvoicePreviewData {
   shipToName?: string | null;
   shipToAddress?: string | null;
   placeOfSupply?: string | null;
+  /** State of the branch, used when the shop has no GST number saved. */
+  supplierStateCode?: string | null;
+  /** For a credit note: the number and date of the invoice it corrects. */
+  againstInvoice?: string | null;
   // Totals
   subtotal?: number;
   discountAmount?: number;
@@ -117,6 +129,10 @@ export interface InvoicePreviewData {
   grandTotal: number;
   paidAmount: number;
   dueAmount: number;
+  /** Store credit used on this bill. */
+  creditRedeemed?: number;
+  /** "cancelled" and "draft" bills are stamped so they cannot pass as real ones. */
+  status?: string | null;
   items: Array<{
     product_name: string;
     sku?: string | null;
@@ -125,18 +141,16 @@ export interface InvoicePreviewData {
     unit_price: number;
     taxable_value?: number;
     gst_rate: number;
+    cgst?: number;
+    sgst?: number;
+    igst?: number;
+    unit?: string | null;
     line_total: number;
   }>;
 }
 
 const fmtAmt = (n: number) =>
   Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-function inferEffectiveTaxPct(taxPart: number, baseAmount: number): string {
-  if (taxPart <= 0 || baseAmount <= 0) return "";
-  const pct = (taxPart / baseAmount) * 100;
-  return `${pct.toFixed(2)}%`;
-}
 
 function normalizeStyle(style?: BillDesignStyle, isGst?: boolean): BillDesignStyle {
   if (!style) return isGst ? "gst_classic_grid" : "normal_clean";
@@ -149,15 +163,83 @@ function normalizeStyle(style?: BillDesignStyle, isGst?: boolean): BillDesignSty
   return style;
 }
 
-export function InvoiceRenderer({
-  format,
-  config,
-  data,
-}: {
-  format: "a4" | "a5" | "thermal_80mm" | "thermal_58mm";
+type BillFormat = "a4" | "a5" | "thermal_80mm" | "thermal_58mm";
+
+/** Paper size and margins for each bill format when printed. */
+const PRINT_PAGE: Record<BillFormat, string> = {
+  a4: "@page { size: A4; margin: 8mm; } .print-doc { max-width: none !important; }",
+  // Scaled a little so an ordinary bill fits one half-size sheet.
+  a5: "@page { size: A5; margin: 6mm; } .print-doc { max-width: none !important; zoom: 0.73; }",
+  // Receipt printers print edge to edge; the widths are their printable widths.
+  thermal_80mm: "@page { margin: 0; } .print-doc { width: 72mm !important; max-width: 72mm !important; }",
+  thermal_58mm: "@page { margin: 0; } .print-doc { width: 48mm !important; max-width: 48mm !important; }",
+};
+
+interface BillProps {
+  format: BillFormat;
   config: BillTemplateConfig;
   data: InvoicePreviewData;
-}) {
+  /** Printed instead of the design's own copy marking. */
+  copyMark?: string;
+}
+
+/** The print page: a GST invoice for goods can be printed with all the copies the law names. */
+export function PrintableBill(props: BillProps) {
+  const [copies, setCopies] = useState(1);
+  const offer =
+    props.data.invoiceType === "sale" &&
+    !props.format.startsWith("thermal") &&
+    props.data.status !== "draft" &&
+    props.data.status !== "cancelled" &&
+    props.data.items.some((it) => Number(it.gst_rate || 0) > 0);
+  if (!offer) return <InvoiceRenderer {...props} />;
+  return (
+    <>
+      <div className="no-print mx-auto flex max-w-3xl items-center justify-end gap-2 text-xs">
+        <label htmlFor="bill-copies" className="font-medium text-slate-700">
+          Copies to print
+        </label>
+        <select
+          id="bill-copies"
+          value={copies}
+          onChange={(e) => setCopies(Number(e.target.value))}
+          className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold"
+        >
+          <option value={1}>Original only</option>
+          <option value={2}>Original + Duplicate (transporter)</option>
+          <option value={3}>All three (with Triplicate for supplier)</option>
+        </select>
+      </div>
+      {GOODS_COPIES.slice(0, copies).map((mark, i) => (
+        <div key={mark} style={i < copies - 1 ? { breakAfter: "page" } : undefined}>
+          <InvoiceRenderer {...props} copyMark={copies > 1 ? mark : undefined} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+export function InvoiceRenderer(props: BillProps) {
+  const stamp =
+    props.data.status === "cancelled"
+      ? "CANCELLED BILL — NOT VALID"
+      : props.data.status === "draft"
+      ? "DRAFT — NOT A BILL"
+      : null;
+  return (
+    <>
+      <style>{`@media print { ${PRINT_PAGE[props.format]} }`}</style>
+      {stamp && (
+        <div role="note" className="mx-auto mb-1 max-w-3xl border-2 border-rose-700 px-3 py-1.5 text-center text-sm font-extrabold uppercase tracking-wider text-rose-700">
+          {stamp}
+        </div>
+      )}
+      <InvoiceDesign {...props} />
+    </>
+  );
+}
+
+function InvoiceDesign({ format, config, data, copyMark }: BillProps) {
   const isThermal = format === "thermal_80mm" || format === "thermal_58mm";
   const is58 = format === "thermal_58mm";
   const isA5 = format === "a5";
@@ -200,10 +282,14 @@ export function InvoiceRenderer({
       ? data.taxableAmount
       : data.items.reduce((s, it) => s + Number(it.line_total || 0), 0);
   const discountAmt = Number(data.discountAmount || 0);
-  const cgstPct = inferEffectiveTaxPct(data.cgstAmount, data.taxableAmount || itemsSubTotal);
-  const sgstPct = inferEffectiveTaxPct(data.sgstAmount, data.taxableAmount || itemsSubTotal);
-  const igstPct = inferEffectiveTaxPct(data.igstAmount, data.taxableAmount || itemsSubTotal);
-  const copyLabel = config.copy_label || "ORIGINAL";
+  // Named beside a total only when every item has the same rate; the tax table lists each.
+  const cgstPct = data.cgstAmount > 0 ? sharedRate(data.items, 2) : "";
+  const sgstPct = data.sgstAmount > 0 ? sharedRate(data.items, 2) : "";
+  const igstPct = data.igstAmount > 0 ? sharedRate(data.items, 1) : "";
+  const chosenLabel = config.copy_label || "ORIGINAL";
+  // The law's wording for the customer's copy of a GST invoice.
+  const copyLabel = copyMark ?? (showGstDetails && chosenLabel === "ORIGINAL" ? GOODS_COPIES[0] : chosenLabel);
+  const qtyOf = (it: InvoicePreviewData["items"][number]) => (it.unit ? `${it.qty} ${it.unit}` : String(it.qty));
 
   const docLabel =
     data.invoiceType === "return_credit_note"
@@ -213,6 +299,81 @@ export function InvoiceRenderer({
       : showGstDetails
       ? "TAX INVOICE"
       : "CASH MEMO / BILL";
+
+  // Every design must add up: lines, then discount and tax, then round off and total.
+  const roundOff = Number(data.roundOff || 0);
+  const creditUsed = Number(data.creditRedeemed || 0);
+  const grossOf = (it: InvoicePreviewData["items"][number]) => Number(it.qty) * Number(it.unit_price);
+  /** A GST invoice lists each line's value before tax. */
+  const taxableOf = (it: InvoicePreviewData["items"][number]) => {
+    if (it.taxable_value != null && (it.taxable_value > 0 || Number(it.line_total) === 0)) return Number(it.taxable_value);
+    const rate = Number(it.gst_rate || 0);
+    return Number(it.line_total || 0) / (1 + rate / 100);
+  };
+  const taxableRateOf = (it: InvoicePreviewData["items"][number]) =>
+    Number(it.qty) > 0 ? taxableOf(it) / Number(it.qty) : 0;
+  const grossTotal = data.items.reduce((sum, it) => sum + grossOf(it), 0);
+  // Tax added on top of the listed prices (nothing when prices already include it).
+  const taxOnTop = Math.round((data.grandTotal - roundOff - (grossTotal - discountAmt)) * 100) / 100;
+  const discountNote =
+    discountAmt > 0 ? `Prices above are after a discount of ₹${fmtAmt(discountAmt)}.` : null;
+
+  const row = (label: string, value: string, className: string) => (
+    <div className={`flex justify-between gap-2 ${className}`}>
+      <span>{label}</span>
+      <span className="font-mono">{value}</span>
+    </div>
+  );
+  const roundOffRow = (className: string) =>
+    Math.abs(roundOff) >= 0.005 ? row("Round off", `${roundOff > 0 ? "+" : "-"}₹${fmtAmt(Math.abs(roundOff))}`, className) : null;
+  const creditRow = (className: string) => (creditUsed > 0 ? row("Store credit used", `₹${fmtAmt(creditUsed)}`, className) : null);
+  /** Payment lines for designs whose totals box does not already show them. */
+  const paymentRows = (className: string) => (
+    <>
+      {creditRow(className)}
+      {data.dueAmount > 0 && (
+        <>
+          {row("Paid", `₹${fmtAmt(data.paidAmount)}`, className)}
+          {row("Balance due", `₹${fmtAmt(data.dueAmount)}`, `${className} font-bold`)}
+        </>
+      )}
+    </>
+  );
+  /** Rows between the listed prices and the total on designs without a tax table. */
+  const normalRows = (className: string) => (
+    <>
+      {discountAmt > 0 && row("Discount", `-₹${fmtAmt(discountAmt)}`, className)}
+      {taxOnTop > 0.004 && row("Tax", `₹${fmtAmt(taxOnTop)}`, className)}
+      {roundOffRow(className)}
+    </>
+  );
+
+  const interState = data.igstAmount > 0;
+  const particulars = (className: string, narrow = false) =>
+    showGstDetails ? (
+      <div className={className}>
+        <GstParticulars
+          narrow={narrow}
+          interState={interState}
+          supplierState={stateLabel(sellerGstin || data.supplierStateCode, INDIAN_STATES)}
+          placeOfSupply={data.placeOfSupply}
+          againstInvoice={data.againstInvoice}
+          lines={data.items.map((it) => {
+            // Older sample data carries only the value and rate of a line.
+            const known = it.cgst != null || it.sgst != null || it.igst != null;
+            const tax = (taxableOf(it) * Number(it.gst_rate || 0)) / 100;
+            return {
+              hsn_code: it.hsn_code,
+              gst_rate: it.gst_rate,
+              taxable_value: taxableOf(it),
+              cgst: known ? it.cgst : interState ? 0 : tax / 2,
+              sgst: known ? it.sgst : interState ? 0 : tax / 2,
+              igst: known ? it.igst : interState ? tax : 0,
+            };
+          })}
+        />
+      </div>
+    ) : null;
 
   const widthClass =
     format === "thermal_58mm"
@@ -260,10 +421,13 @@ export function InvoiceRenderer({
             <div className="border-y border-dashed border-slate-400 py-2 space-y-1.5">
               {data.items.map((it, i) => (
                 <div key={i}>
-                  <div className="font-medium text-slate-900 leading-snug">{it.product_name}</div>
+                  <div className="font-medium text-slate-900 leading-snug break-words">{it.product_name}</div>
+                  {showGstDetails && (
+                    <div className="font-mono text-[9px] text-slate-600">HSN {it.hsn_code || "—"} · GST {it.gst_rate}%</div>
+                  )}
                   <div className="flex justify-between font-mono text-[10px] text-slate-700">
-                    <span>{it.qty} × ₹{fmtAmt(it.unit_price)}</span>
-                    <span className="font-semibold text-slate-900">₹{fmtAmt(it.line_total)}</span>
+                    <span>{qtyOf(it)} × ₹{fmtAmt(it.unit_price)}</span>
+                    <span className="font-semibold text-slate-900">₹{fmtAmt(grossOf(it))}</span>
                   </div>
                 </div>
               ))}
@@ -281,10 +445,15 @@ export function InvoiceRenderer({
               <tbody className="divide-y divide-slate-100">
                 {data.items.map((it, i) => (
                   <tr key={i}>
-                    <td className="py-1 pr-1 font-medium text-slate-900">{it.product_name}</td>
-                    <td className="py-1 px-1 text-right font-mono">{it.qty}</td>
-                    <td className="py-1 px-1 text-right font-mono">{fmtAmt(it.unit_price)}</td>
-                    <td className="py-1 pl-1 text-right font-mono font-semibold">{fmtAmt(it.line_total)}</td>
+                    <td className="py-1 pr-1 font-medium text-slate-900 break-words">
+                      {it.product_name}
+                      {showGstDetails && (
+                        <div className="font-mono text-[9px] font-normal text-slate-600">HSN {it.hsn_code || "—"} · GST {it.gst_rate}%</div>
+                      )}
+                    </td>
+                    <td className="py-1 px-1 text-right align-top font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                    <td className="py-1 px-1 text-right align-top font-mono">{fmtAmt(it.unit_price)}</td>
+                    <td className="py-1 pl-1 text-right align-top font-mono font-semibold">{fmtAmt(grossOf(it))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -292,24 +461,35 @@ export function InvoiceRenderer({
           )}
 
           <div className="space-y-1 border-t border-dashed border-slate-400 pt-2 text-[11px]">
-            {showGstDetails && (
+            {discountAmt > 0 && (
+              <>
+                {row("Items", `₹${fmtAmt(grossTotal)}`, "font-mono")}
+                {row("Discount", `-₹${fmtAmt(discountAmt)}`, "font-mono")}
+              </>
+            )}
+            {showGstDetails ? (
               <>
                 <div className="flex justify-between font-mono"><span>Taxable</span><span>₹{fmtAmt(data.taxableAmount)}</span></div>
                 {data.cgstAmount > 0 && <div className="flex justify-between font-mono"><span>CGST {cgstPct}</span><span>₹{fmtAmt(data.cgstAmount)}</span></div>}
                 {data.sgstAmount > 0 && <div className="flex justify-between font-mono"><span>SGST {sgstPct}</span><span>₹{fmtAmt(data.sgstAmount)}</span></div>}
                 {data.igstAmount > 0 && <div className="flex justify-between font-mono"><span>IGST {igstPct}</span><span>₹{fmtAmt(data.igstAmount)}</span></div>}
               </>
+            ) : (
+              taxOnTop > 0.004 && row("Tax", `₹${fmtAmt(taxOnTop)}`, "font-mono")
             )}
-            {discountAmt > 0 && <div className="flex justify-between font-mono text-emerald-700"><span>Discount</span><span>-₹{fmtAmt(discountAmt)}</span></div>}
+            {roundOffRow("font-mono")}
             <div className="flex justify-between border-t border-slate-900 pt-1 text-sm font-bold">
               <span>TOTAL</span>
               <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
             </div>
+            {creditRow("font-mono text-[10px]")}
             <div className="flex justify-between font-mono text-[10px] text-slate-600">
               <span>Paid: ₹{fmtAmt(data.paidAmount)}</span>
               <span>Due: ₹{fmtAmt(data.dueAmount)}</span>
             </div>
           </div>
+
+          {particulars("", true)}
 
           {config.show_upi_qr && bank.upi_id && (
             <div className="rounded border border-dashed border-slate-300 bg-slate-50 px-2 py-1.5 text-center font-mono text-[10px]">
@@ -422,23 +602,14 @@ export function InvoiceRenderer({
               <th className="w-10 border-r border-slate-900 px-2 py-1.5 text-center">S.NO</th>
               <th className="border-r border-slate-900 px-2.5 py-1.5 text-center">PARTICULARS</th>
               {config.show_hsn && <th className="w-24 border-r border-slate-900 px-2 py-1.5 text-center">HSN CODE</th>}
+              <th className="w-14 border-r border-slate-900 px-2 py-1.5 text-center">GST</th>
               <th className="w-16 border-r border-slate-900 px-2 py-1.5 text-center">QTY</th>
               <th className="w-20 border-r border-slate-900 px-2 py-1.5 text-center">RATE</th>
-              <th className="w-28 px-2.5 py-1.5 text-center">AMOUNT</th>
+              <th className="w-28 px-2.5 py-1.5 text-center">TAXABLE</th>
             </tr>
           </thead>
           <tbody>
             {data.items.map((it, i) => {
-              const rateNum = Number(it.gst_rate || 0);
-              const gross = Number(it.qty) * Number(it.unit_price);
-              const baseAmt =
-                it.taxable_value != null && it.taxable_value > 0
-                  ? Number(it.taxable_value)
-                  : rateNum > 0 && Math.abs(Number(it.line_total) - gross) < 1
-                  ? Number(it.line_total) / (1 + rateNum / 100)
-                  : rateNum > 0
-                  ? gross
-                  : Number(it.line_total);
               return (
                 <tr key={i} className="border-b border-slate-800 font-bold">
                   <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{i + 1}</td>
@@ -446,9 +617,10 @@ export function InvoiceRenderer({
                   {config.show_hsn && (
                     <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{it.hsn_code || "—"}</td>
                   )}
-                  <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{it.qty}</td>
-                  <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{Number(it.unit_price)}</td>
-                  <td className="px-2.5 py-1 text-right font-mono">{fmtAmt(baseAmt)}</td>
+                  <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{it.gst_rate}%</td>
+                  <td className="border-r border-slate-900 px-2 py-1 text-center font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                  <td className="border-r border-slate-900 px-2 py-1 text-center font-mono">{fmtAmt(taxableRateOf(it))}</td>
+                  <td className="px-2.5 py-1 text-right font-mono">{fmtAmt(taxableOf(it))}</td>
                 </tr>
               );
             })}
@@ -457,6 +629,7 @@ export function InvoiceRenderer({
                 <td className="border-r border-slate-900">&nbsp;</td>
                 <td className="border-r border-slate-900" />
                 {config.show_hsn && <td className="border-r border-slate-900" />}
+                <td className="border-r border-slate-900" />
                 <td className="border-r border-slate-900" />
                 <td className="border-r border-slate-900" />
                 <td />
@@ -516,11 +689,8 @@ export function InvoiceRenderer({
                 <span className="col-span-3 text-center font-mono">{igstPct}</span>
                 <span className="col-span-4 text-right font-mono">{data.igstAmount > 0 ? fmtAmt(data.igstAmount) : ""}</span>
               </div>
-              <div className="grid grid-cols-12 px-2.5 py-1">
-                <span className="col-span-5 text-center">Discount</span>
-                <span className="col-span-3" />
-                <span className="col-span-4 text-right font-mono">{discountAmt > 0 ? `-${fmtAmt(discountAmt)}` : ""}</span>
-              </div>
+              {roundOffRow("px-2.5 py-1")}
+              {discountNote && <p className="px-2.5 py-1 text-[10px] font-medium text-slate-600">{discountNote}</p>}
             </div>
             <div
               className="grid grid-cols-12 border-t border-slate-900 px-2.5 py-1.5 font-extrabold text-white"
@@ -529,8 +699,11 @@ export function InvoiceRenderer({
               <span className="col-span-6 text-center uppercase">TOTAL</span>
               <span className="col-span-6 text-right font-mono text-[12.5px]">{fmtAmt(data.grandTotal)}</span>
             </div>
+            {paymentRows("px-2.5 py-1 font-bold")}
           </div>
         </div>
+
+        {particulars("border-b border-slate-900 p-2")}
 
         {/* Bottom Bank Details + Authorised Signature */}
         <div className="grid grid-cols-12 text-[11px]">
@@ -622,9 +795,10 @@ export function InvoiceRenderer({
                   <th className="px-3 py-2 text-center w-10">#</th>
                   <th className="px-3 py-2">Particulars</th>
                   {config.show_hsn && <th className="px-2.5 py-2 text-center">HSN</th>}
+                  <th className="px-2.5 py-2 text-right">GST</th>
                   <th className="px-2.5 py-2 text-right">Qty</th>
                   <th className="px-2.5 py-2 text-right">Rate</th>
-                  <th className="px-3 py-2 text-right">Amount (₹)</th>
+                  <th className="px-3 py-2 text-right">Taxable (₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -633,9 +807,10 @@ export function InvoiceRenderer({
                     <td className="px-3 py-2 text-center font-mono text-slate-400">{i + 1}</td>
                     <td className="px-3 py-2 font-semibold text-slate-900">{it.product_name}</td>
                     {config.show_hsn && <td className="px-2.5 py-2 text-center font-mono text-slate-600">{it.hsn_code || "—"}</td>}
-                    <td className="px-2.5 py-2 text-right font-mono">{it.qty}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                    <td className="px-3 py-2 text-right font-mono font-bold">₹{fmtAmt(Number(it.qty) * Number(it.unit_price))}</td>
+                    <td className="px-2.5 py-2 text-right font-mono">{it.gst_rate}%</td>
+                    <td className="px-2.5 py-2 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                    <td className="px-2.5 py-2 text-right font-mono">₹{fmtAmt(taxableRateOf(it))}</td>
+                    <td className="px-3 py-2 text-right font-mono font-bold">₹{fmtAmt(taxableOf(it))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -668,14 +843,18 @@ export function InvoiceRenderer({
                 {data.cgstAmount > 0 && <div className="flex justify-between py-1.5"><span>CGST {cgstPct}</span><span className="font-mono">₹{fmtAmt(data.cgstAmount)}</span></div>}
                 {data.sgstAmount > 0 && <div className="flex justify-between py-1.5"><span>SGST {sgstPct}</span><span className="font-mono">₹{fmtAmt(data.sgstAmount)}</span></div>}
                 {data.igstAmount > 0 && <div className="flex justify-between py-1.5"><span>IGST {igstPct}</span><span className="font-mono">₹{fmtAmt(data.igstAmount)}</span></div>}
-                {discountAmt > 0 && <div className="flex justify-between py-1.5 text-emerald-700"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+                {roundOffRow("py-1.5")}
+                {discountNote && <p className="py-1.5 text-[10px] text-slate-600">{discountNote}</p>}
               </div>
               <div className="flex items-center justify-between px-3.5 py-2.5 text-sm font-extrabold text-white" style={{ backgroundColor: accent }}>
                 <span>GRAND TOTAL</span>
                 <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
               </div>
+              {paymentRows("px-3.5 py-1.5 text-[11.5px]")}
             </div>
           </div>
+
+          {particulars("")}
 
           <div className="flex items-end justify-between border-t border-slate-200 pt-3 text-[11px] text-slate-600">
             <div>
@@ -744,9 +923,10 @@ export function InvoiceRenderer({
                 <th className="py-2 pr-2 w-8">#</th>
                 <th className="py-2 pr-2">Particulars</th>
                 {config.show_hsn && <th className="py-2 px-2 text-center">HSN</th>}
+                <th className="py-2 px-2 text-right">GST</th>
                 <th className="py-2 px-2 text-right">Qty</th>
                 <th className="py-2 px-2 text-right">Rate</th>
-                <th className="py-2 pl-2 text-right">Amount</th>
+                <th className="py-2 pl-2 text-right">Taxable</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -755,9 +935,10 @@ export function InvoiceRenderer({
                   <td className="py-2 pr-2 font-mono text-slate-400">{i + 1}</td>
                   <td className="py-2 pr-2 font-medium text-slate-900">{it.product_name}</td>
                   {config.show_hsn && <td className="py-2 px-2 text-center font-mono text-slate-600">{it.hsn_code || "—"}</td>}
-                  <td className="py-2 px-2 text-right font-mono">{it.qty}</td>
-                  <td className="py-2 px-2 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                  <td className="py-2 pl-2 text-right font-mono font-semibold">₹{fmtAmt(Number(it.qty) * Number(it.unit_price))}</td>
+                  <td className="py-2 px-2 text-right font-mono">{it.gst_rate}%</td>
+                  <td className="py-2 px-2 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                  <td className="py-2 px-2 text-right font-mono">₹{fmtAmt(taxableRateOf(it))}</td>
+                  <td className="py-2 pl-2 text-right font-mono font-semibold">₹{fmtAmt(taxableOf(it))}</td>
                 </tr>
               ))}
             </tbody>
@@ -785,13 +966,17 @@ export function InvoiceRenderer({
               {data.cgstAmount > 0 && <div className="flex justify-between py-0.5"><span className="text-slate-600">CGST {cgstPct}</span><span className="font-mono">₹{fmtAmt(data.cgstAmount)}</span></div>}
               {data.sgstAmount > 0 && <div className="flex justify-between py-0.5"><span className="text-slate-600">SGST {sgstPct}</span><span className="font-mono">₹{fmtAmt(data.sgstAmount)}</span></div>}
               {data.igstAmount > 0 && <div className="flex justify-between py-0.5"><span className="text-slate-600">IGST {igstPct}</span><span className="font-mono">₹{fmtAmt(data.igstAmount)}</span></div>}
-              {discountAmt > 0 && <div className="flex justify-between py-0.5 text-emerald-700"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+              {roundOffRow("py-0.5")}
+              {discountNote && <p className="py-0.5 text-[10px] text-slate-600">{discountNote}</p>}
               <div className="mt-2 flex justify-between rounded-lg bg-slate-900 px-3 py-2 text-sm font-extrabold text-white">
                 <span>TOTAL</span>
                 <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
               </div>
+              {paymentRows("py-0.5")}
             </div>
           </div>
+
+          {particulars("")}
 
           <div className="flex items-end justify-between border-t border-slate-200 pt-3 text-[11px]">
             <p className="font-medium text-slate-600">{config.footer_note || "Thanks for your business!"}</p>
@@ -864,9 +1049,10 @@ export function InvoiceRenderer({
                 <th className="w-10 border-r border-slate-400 px-2 py-1.5 text-center">S.No</th>
                 <th className="border-r border-slate-400 px-2.5 py-1.5 text-left">Description of Goods</th>
                 {config.show_hsn && <th className="w-24 border-r border-slate-400 px-2 py-1.5 text-center">HSN Code</th>}
+                <th className="w-14 border-r border-slate-400 px-2 py-1.5 text-right">GST</th>
                 <th className="w-16 border-r border-slate-400 px-2 py-1.5 text-right">Qty</th>
                 <th className="w-20 border-r border-slate-400 px-2 py-1.5 text-right">Rate</th>
-                <th className="w-28 px-2.5 py-1.5 text-right">Amount (₹)</th>
+                <th className="w-28 px-2.5 py-1.5 text-right">Taxable (₹)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-300">
@@ -875,9 +1061,10 @@ export function InvoiceRenderer({
                   <td className="border-r border-slate-400 px-2 py-1.5 text-center font-mono">{i + 1}</td>
                   <td className="border-r border-slate-400 px-2.5 py-1.5 font-semibold">{it.product_name}</td>
                   {config.show_hsn && <td className="border-r border-slate-400 px-2 py-1.5 text-center font-mono">{it.hsn_code || "—"}</td>}
-                  <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono">{it.qty}</td>
-                  <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono">{fmtAmt(it.unit_price)}</td>
-                  <td className="px-2.5 py-1.5 text-right font-mono font-semibold">{fmtAmt(Number(it.qty) * Number(it.unit_price))}</td>
+                  <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono">{it.gst_rate}%</td>
+                  <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                  <td className="border-r border-slate-400 px-2 py-1.5 text-right font-mono">{fmtAmt(taxableRateOf(it))}</td>
+                  <td className="px-2.5 py-1.5 text-right font-mono font-semibold">{fmtAmt(taxableOf(it))}</td>
                 </tr>
               ))}
             </tbody>
@@ -904,13 +1091,17 @@ export function InvoiceRenderer({
               {data.cgstAmount > 0 && <div className="flex justify-between px-3 py-1.5"><span>CGST {cgstPct}</span><span className="font-mono">₹{fmtAmt(data.cgstAmount)}</span></div>}
               {data.sgstAmount > 0 && <div className="flex justify-between px-3 py-1.5"><span>SGST {sgstPct}</span><span className="font-mono">₹{fmtAmt(data.sgstAmount)}</span></div>}
               {data.igstAmount > 0 && <div className="flex justify-between px-3 py-1.5"><span>IGST {igstPct}</span><span className="font-mono">₹{fmtAmt(data.igstAmount)}</span></div>}
-              {discountAmt > 0 && <div className="flex justify-between px-3 py-1.5"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+              {roundOffRow("px-3 py-1.5")}
+              {discountNote && <p className="px-3 py-1.5 text-[10px] text-slate-600">{discountNote}</p>}
               <div className="flex justify-between px-3 py-2 text-xs font-extrabold text-white" style={{ backgroundColor: accent }}>
                 <span>GRAND TOTAL</span>
                 <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
               </div>
+              {paymentRows("px-3 py-1.5")}
             </div>
           </div>
+
+          {particulars("border-t border-slate-800 p-2")}
 
           <div className="flex items-end justify-between border-t border-slate-800 px-4 py-2.5 text-[10.5px]">
             <p className="font-semibold text-slate-600">{config.footer_note || "Thanks for your business!"}</p>
@@ -977,7 +1168,7 @@ export function InvoiceRenderer({
               <th className="w-14 px-2 py-1.5 text-right">Qty</th>
               <th className="w-16 px-2 py-1.5 text-right">Rate</th>
               <th className="w-12 px-2 py-1.5 text-right">GST</th>
-              <th className="w-24 px-2.5 py-1.5 text-right">Amount</th>
+              <th className="w-24 px-2.5 py-1.5 text-right">Taxable</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
@@ -986,10 +1177,10 @@ export function InvoiceRenderer({
                 <td className="px-2 py-1 text-center font-mono text-slate-400">{i + 1}</td>
                 <td className="px-2 py-1 font-medium text-slate-900">{it.product_name}</td>
                 {config.show_hsn && <td className="px-2 py-1 text-center font-mono text-slate-600">{it.hsn_code || "—"}</td>}
-                <td className="px-2 py-1 text-right font-mono">{it.qty}</td>
-                <td className="px-2 py-1 text-right font-mono">{fmtAmt(it.unit_price)}</td>
+                <td className="px-2 py-1 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
+                <td className="px-2 py-1 text-right font-mono">{fmtAmt(taxableRateOf(it))}</td>
                 <td className="px-2 py-1 text-right font-mono text-slate-600">{it.gst_rate}%</td>
-                <td className="px-2.5 py-1 text-right font-mono font-semibold">{fmtAmt(Number(it.qty) * Number(it.unit_price))}</td>
+                <td className="px-2.5 py-1 text-right font-mono font-semibold">{fmtAmt(taxableOf(it))}</td>
               </tr>
             ))}
           </tbody>
@@ -1025,13 +1216,16 @@ export function InvoiceRenderer({
             {data.cgstAmount > 0 && <div className="flex justify-between px-2.5 py-1"><span>CGST {cgstPct}</span><span className="font-mono">₹{fmtAmt(data.cgstAmount)}</span></div>}
             {data.sgstAmount > 0 && <div className="flex justify-between px-2.5 py-1"><span>SGST {sgstPct}</span><span className="font-mono">₹{fmtAmt(data.sgstAmount)}</span></div>}
             {data.igstAmount > 0 && <div className="flex justify-between px-2.5 py-1"><span>IGST {igstPct}</span><span className="font-mono">₹{fmtAmt(data.igstAmount)}</span></div>}
-            {discountAmt > 0 && <div className="flex justify-between px-2.5 py-1"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+            {roundOffRow("px-2.5 py-1")}
+            {discountNote && <p className="px-2.5 py-1 text-[9.5px] text-slate-600">{discountNote}</p>}
             <div className="flex justify-between px-2.5 py-1.5 text-xs font-extrabold text-white" style={{ backgroundColor: accent }}>
               <span>TOTAL</span>
               <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
             </div>
+            {paymentRows("px-2.5 py-1")}
           </div>
         </div>
+        {particulars("border-t border-slate-400 p-2")}
       </div>
     );
   }
@@ -1086,9 +1280,9 @@ export function InvoiceRenderer({
                 <tr key={i} className={i % 2 === 1 ? "bg-slate-50/70" : ""}>
                   <td className="px-2.5 py-2 font-mono text-slate-400">{i + 1}</td>
                   <td className="px-2.5 py-2 font-medium text-slate-900">{it.product_name}</td>
-                  <td className="px-2.5 py-2 text-right font-mono">{it.qty}</td>
+                  <td className="px-2.5 py-2 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
                   <td className="px-2.5 py-2 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono font-semibold">₹{fmtAmt(it.line_total)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono font-semibold">₹{fmtAmt(grossOf(it))}</td>
                 </tr>
               ))}
             </tbody>
@@ -1109,12 +1303,13 @@ export function InvoiceRenderer({
             </div>
 
             <div className="ml-auto w-60 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-              <div className="flex justify-between text-slate-600"><span>Items ({totalQty})</span><span className="font-mono">₹{fmtAmt(itemsSubTotal)}</span></div>
-              {discountAmt > 0 && <div className="flex justify-between text-emerald-700"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+              <div className="flex justify-between text-slate-600"><span>Items ({totalQty})</span><span className="font-mono">₹{fmtAmt(grossTotal)}</span></div>
+              {normalRows("text-slate-600")}
               <div className="flex justify-between border-t border-slate-300 pt-1.5 text-sm font-extrabold" style={{ color: accent }}>
                 <span>Total</span>
                 <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
               </div>
+              {creditRow("text-[11px] text-slate-500")}
               <div className="flex justify-between font-mono text-[11px] text-slate-500">
                 <span>Paid: ₹{fmtAmt(data.paidAmount)}</span>
                 <span>Due: ₹{fmtAmt(data.dueAmount)}</span>
@@ -1173,20 +1368,21 @@ export function InvoiceRenderer({
             {data.items.map((it, i) => (
               <tr key={i}>
                 <td className="py-2.5 font-medium">{it.product_name}</td>
-                <td className="py-2.5 text-right font-mono">{it.qty}</td>
+                <td className="py-2.5 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
                 <td className="py-2.5 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                <td className="py-2.5 text-right font-mono font-semibold">₹{fmtAmt(it.line_total)}</td>
+                <td className="py-2.5 text-right font-mono font-semibold">₹{fmtAmt(grossOf(it))}</td>
               </tr>
             ))}
           </tbody>
         </table>
 
         <div className="ml-auto max-w-[240px] space-y-1 border-t border-slate-900 pt-3 text-xs">
-          {discountAmt > 0 && <div className="flex justify-between text-slate-600"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+          {normalRows("text-slate-600")}
           <div className="flex justify-between text-base font-bold">
             <span>Total</span>
             <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
           </div>
+          {creditRow("text-[11px] text-slate-500")}
           <div className="flex justify-between font-mono text-[11px] text-slate-500">
             <span>Paid ₹{fmtAmt(data.paidAmount)}</span>
             <span>Due ₹{fmtAmt(data.dueAmount)}</span>
@@ -1250,9 +1446,9 @@ export function InvoiceRenderer({
               <tr key={i} className="border-b border-slate-300">
                 <td className="border-r border-slate-900 px-2 py-1.5 text-center font-mono">{i + 1}</td>
                 <td className="border-r border-slate-900 px-2.5 py-1.5 font-medium">{it.product_name}</td>
-                <td className="border-r border-slate-900 px-2 py-1.5 text-right font-mono">{it.qty}</td>
+                <td className="border-r border-slate-900 px-2 py-1.5 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
                 <td className="border-r border-slate-900 px-2 py-1.5 text-right font-mono">{fmtAmt(it.unit_price)}</td>
-                <td className="px-2.5 py-1.5 text-right font-mono font-semibold">{fmtAmt(it.line_total)}</td>
+                <td className="px-2.5 py-1.5 text-right font-mono font-semibold">{fmtAmt(grossOf(it))}</td>
               </tr>
             ))}
             {Array.from({ length: fillerCount }).map((_, idx) => (
@@ -1277,11 +1473,12 @@ export function InvoiceRenderer({
             )}
           </div>
           <div className="col-span-5 divide-y divide-slate-300">
-            {discountAmt > 0 && <div className="flex justify-between px-3 py-1.5"><span>Discount</span><span className="font-mono">-₹{fmtAmt(discountAmt)}</span></div>}
+            {normalRows("px-3 py-1.5")}
             <div className="flex justify-between px-3 py-2 text-sm font-extrabold text-white" style={{ backgroundColor: accent }}>
               <span>TOTAL</span>
               <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
             </div>
+            {creditRow("px-3 py-1 text-[11px] text-slate-600")}
             <div className="flex justify-between px-3 py-1 font-mono text-[11px] text-slate-600">
               <span>Paid: ₹{fmtAmt(data.paidAmount)}</span>
               <span>Due: ₹{fmtAmt(data.dueAmount)}</span>
@@ -1353,13 +1550,19 @@ export function InvoiceRenderer({
               {data.items.map((it, i) => (
                 <tr key={i}>
                   <td className="py-2 font-semibold text-slate-900">{it.product_name}</td>
-                  <td className="py-2 text-right font-mono">{it.qty}</td>
+                  <td className="py-2 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
                   <td className="py-2 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                  <td className="py-2 text-right font-mono font-bold">₹{fmtAmt(it.line_total)}</td>
+                  <td className="py-2 text-right font-mono font-bold">₹{fmtAmt(grossOf(it))}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+
+          <div className="ml-auto max-w-[260px] space-y-0.5">
+            {(discountAmt > 0 || taxOnTop > 0.004) && row("Items", `₹${fmtAmt(grossTotal)}`, "")}
+            {normalRows("")}
+            {creditRow("")}
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950 px-4 py-3 text-white">
             <div className="text-[11px]">
@@ -1435,25 +1638,22 @@ export function InvoiceRenderer({
               <tr key={i}>
                 <td className="py-2 pr-2 font-mono text-slate-400">{i + 1}</td>
                 <td className="py-2 pr-2 font-medium text-slate-900">{it.product_name}</td>
-                <td className="py-2 px-2 text-right font-mono">{it.qty}</td>
+                <td className="py-2 px-2 text-right font-mono whitespace-nowrap">{qtyOf(it)}</td>
                 <td className="py-2 px-2 text-right font-mono">₹{fmtAmt(it.unit_price)}</td>
-                <td className="py-2 pl-2 text-right font-mono font-semibold">₹{fmtAmt(it.line_total)}</td>
+                <td className="py-2 pl-2 text-right font-mono font-semibold">₹{fmtAmt(grossOf(it))}</td>
               </tr>
             ))}
           </tbody>
         </table>
 
         <div className="border-t border-slate-300 pt-2.5 space-y-1 text-xs">
-          {discountAmt > 0 && (
-            <div className="flex justify-between font-mono text-emerald-700">
-              <span className="font-sans">Discount</span>
-              <span>-₹{fmtAmt(discountAmt)}</span>
-            </div>
-          )}
+          {(discountAmt > 0 || taxOnTop > 0.004) && row("Items", `₹${fmtAmt(grossTotal)}`, "text-slate-600")}
+          {normalRows("text-slate-600")}
           <div className="flex justify-between text-sm font-bold text-slate-900">
             <span>Grand Total ({totalQty} items)</span>
             <span className="font-mono">₹{fmtAmt(data.grandTotal)}</span>
           </div>
+          {creditRow("text-[11px] text-slate-600")}
           <div className="flex justify-between font-mono text-[11px] text-slate-600">
             <span>Paid: ₹{fmtAmt(data.paidAmount)}</span>
             <span>Due: ₹{fmtAmt(data.dueAmount)}</span>

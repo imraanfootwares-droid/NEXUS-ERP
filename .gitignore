@@ -33,3 +33,7 @@ Thumbs.db
 /dist/
 .vinext/
 .cloudflare/
+
+# Desktop licensing private keys & Windows installer build outputs
+.license-keys/
+dist-desktop/

@@ -76,11 +76,13 @@ describe("Access Control & Cross-Tier Overrides", () => {
       feature_overrides: { public_website_cms: true },
     });
     expect(isFeatureEnabled(tenant, "public_website_cms")).toBe(true);
-    expect(isFeatureEnabled(tenant, "dynamic_stock_matrix")).toBe(false);
+    expect(isFeatureEnabled(tenant, "dynamic_stock_matrix")).toBe(true);
+    expect(isFeatureEnabled(tenant, "customer_crm")).toBe(false);
 
     const ctx = makeCtx({ tenant });
     expect(canAccess(ctx, "website.manage").allowed).toBe(true);
-    expect(canAccess(ctx, "stock.view")).toEqual({ allowed: false, reason: "FEATURE_DISABLED" });
+    expect(canAccess(ctx, "stock.view").allowed).toBe(true);
+    expect(canAccess(ctx, "customers.view")).toEqual({ allowed: false, reason: "FEATURE_DISABLED" });
   });
 
   it("blocks dependent features when a Tier 4 tenant has gst_billing_pdf force-disabled (reverse override)", () => {
@@ -262,7 +264,8 @@ describe("per-person tiers", () => {
   it("removes higher-tier modules from a demoted person", () => {
     const features = resolveUserFeatures(tenant, "tier_1");
     expect(features.gst_billing_pdf).toBe(true);
-    expect(features.dynamic_stock_matrix).toBe(false);
+    expect(features.dynamic_stock_matrix).toBe(true);
+    expect(features.customer_crm).toBe(false);
     expect(features.public_website_cms).toBe(false);
   });
 

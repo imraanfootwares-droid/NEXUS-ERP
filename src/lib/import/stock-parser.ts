@@ -97,7 +97,9 @@ export function parseStockRows(
       return;
     }
 
-    const gstRate = Number(raw.gst_rate ?? 5);
+    // An empty cell means "use the usual value", not zero.
+    const orDefault = (value: unknown, fallback: number) => (value === undefined || String(value).trim() === "" ? fallback : Number(value));
+    const gstRate = orDefault(raw.gst_rate, 5);
     if (Number.isNaN(gstRate) || gstRate < 0 || gstRate > 40) {
       errors.push({ rowNo, message: "gst_rate must be between 0 and 40." });
       return;
@@ -108,7 +110,7 @@ export function parseStockRows(
     const sellingPrice = Number(raw.selling_price ?? 0);
     const wholesalePrice = Number(raw.wholesale_price ?? 0);
     const openingQty = Number(raw.opening_qty ?? 0);
-    const lowThresh = Number(raw.low_stock_threshold ?? 5);
+    const lowThresh = orDefault(raw.low_stock_threshold, 5);
 
     if ([costPrice, mrp, sellingPrice, wholesalePrice, openingQty].some((n) => Number.isNaN(n) || n < 0)) {
       errors.push({ rowNo, message: "Prices and opening_qty must be non-negative numbers." });

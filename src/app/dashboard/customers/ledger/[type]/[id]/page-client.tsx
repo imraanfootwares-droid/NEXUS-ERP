@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { WhatsAppBillButton } from "@/components/billing/whatsapp-bill-button";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -22,8 +23,8 @@ import {
   deleteManualPartyLedgerEntryAction,
   savePartyLedgerEntryAction,
 } from "@/actions/party-ledger";
+import { deleteBillAction } from "@/actions/billing";
 import {
-  deleteInvoiceAction,
   deletePurchaseOrderAction,
 } from "@/actions/bill-revisions";
 import { RevisionHistoryDialog } from "@/components/billing/revision-history-dialog";
@@ -427,6 +428,9 @@ export function PartyLedgerClient({
                               <ImageIcon className="h-3.5 w-3.5" /> Bill Photo
                             </button>
                           )}
+                          {(r.sourceType === "invoice" || r.sourceType === "purchase") && r.sourceId && (
+                            <WhatsAppBillButton kind={r.sourceType} billId={r.sourceId} compact />
+                          )}
                           {canUseHistory && r.sourceType === "invoice" && r.sourceId && (
                             <>
                               {canEdit && (
@@ -469,11 +473,15 @@ export function PartyLedgerClient({
                                     }
                                     btn.disabled = true;
                                     try {
-                                      await deleteInvoiceAction(r.sourceId!);
+                                      const res = await deleteBillAction(r.sourceId!);
+                                      if (!res.ok) {
+                                        toast.error(res.error);
+                                        return;
+                                      }
                                       toast.success("Bill deleted & stock restored.");
                                       router.refresh();
-                                    } catch (err) {
-                                      toast.error(err instanceof Error ? err.message : "Could not delete bill.");
+                                    } catch {
+                                      toast.error("Could not delete bill. Please try again.");
                                     } finally {
                                       btn.disabled = false;
                                     }

@@ -3,8 +3,10 @@ import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import type { RatioPreset, VariantAxisRow } from "@/types/database";
 import { OperationsHubClient } from "./_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +38,7 @@ export default async function OperationsPage() {
            FROM public.product_variants pv
            JOIN public.products p ON p.id = pv.product_id
            WHERE pv.tenant_id = $1 AND pv.is_active = true
-           ORDER BY p.name, pv.sku LIMIT 250`,
+           ORDER BY p.name, pv.sku LIMIT 200000`,
           [ctx.tenant!.id]
         ),
         client.query<{ id: string; name: string; phone: string | null; material_type: string | null; current_due: string }>(
@@ -44,7 +46,7 @@ export default async function OperationsPage() {
           [ctx.tenant!.id]
         ),
         client.query<{ id: string; batch_number: string; stage: string; karigar_unit_name: string | null; total_units: string; is_stocked: boolean; created_at: string }>(
-          "SELECT id, batch_number, stage, karigar_unit_name, total_units::text, is_stocked, created_at FROM public.production_batches WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 30",
+          "SELECT id, batch_number, stage, karigar_unit_name, total_units::text, is_stocked, created_at FROM public.production_batches WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT " + historyLimit(30),
           [ctx.tenant!.id]
         ),
         client.query<{
@@ -64,7 +66,7 @@ export default async function OperationsPage() {
            JOIN public.branches fb ON fb.id = st.from_branch_id
            JOIN public.branches tb ON tb.id = st.to_branch_id
            WHERE st.tenant_id = $1
-           ORDER BY st.created_at DESC LIMIT 50`,
+           ORDER BY st.created_at DESC LIMIT ${historyLimit(5000)}`,
           [ctx.tenant!.id]
         ),
         client.query<VariantAxisRow>(
@@ -91,6 +93,11 @@ export default async function OperationsPage() {
           Move your own stock from one shop or godown to another.
         </p>
       </div>
+      {isDesktopMode() && (
+        <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-950">
+          <strong>Offline Mode:</strong> Stock transfers between your shop &amp; godown branches tracked on this PC work <strong>100% offline</strong>. Live transfers to a separate PC at another location require Wi-Fi / Cloud Sync.
+        </div>
+      )}
       <OperationsHubClient
         key={scope.activeId}
         branches={[...scope.ordered, ...ctx.branches.filter((b) => !scope.allowed.some((a) => a.id === b.id))]}

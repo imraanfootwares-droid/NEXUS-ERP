@@ -4,7 +4,7 @@ import { assertAccess, canAccess } from "@/lib/auth/access";
 import { isSameOriginRequest } from "@/lib/auth/crypto";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
-import { isConfigured } from "@/lib/env";
+import { isConfigured, isDesktopMode } from "@/lib/env";
 import { withTenantTx } from "@/lib/db";
 import { getPresignedUploadUrl } from "@/lib/storage/s3-client";
 
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
   try {
     if (purpose === "brand_logo") {
       assertAccess(ctx, "settings.tax_and_hsn", { isMutation: true });
-      if (contentLength > 200 * 1024) {
+      if (!isDesktopMode() && contentLength > 200 * 1024) {
         return NextResponse.json({ error: "Logo must be <= 200 KB." }, { status: 400 });
       }
     } else if (purpose === "purchase_bill") {
@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
       if (ctx.impersonation?.mode === "read") {
         return NextResponse.json({ error: "Read-only support session." }, { status: 403 });
       }
-      if (contentLength > 500 * 1024) {
+      if (!isDesktopMode() && contentLength > 500 * 1024) {
         return NextResponse.json({ error: "Bill photo must be <= 500 KB after optimization." }, { status: 400 });
       }
     } else {
@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
       if (!canStock && !canWeb) {
         assertAccess(ctx, "stock.manage", { isMutation: true });
       }
-      if (contentLength > 500 * 1024) {
+      if (!isDesktopMode() && contentLength > 500 * 1024) {
         return NextResponse.json({ error: "Product image must be <= 500 KB." }, { status: 400 });
       }
     }
@@ -75,40 +75,43 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Cloudflare R2 storage is not configured." }, { status: 503 });
   }
 
-  const maxBytes = ctx.tenant.max_storage_mb * 1024 * 1024;
-  if (ctx.tenant.storage_used_bytes + contentLength > maxBytes) {
-    return NextResponse.json(
-      { error: `Storage quota exceeded (${ctx.tenant.max_storage_mb} MB).` },
-      { status: 403 }
-    );
-  }
-
-  // Enforce per-tenant R2 product photo cap (default 200, configurable by Platform Super Admin)
-  const maxPhotos = Math.max(10, Number(ctx.tenant.max_product_photos ?? 200));
-  if (purpose === "product_full") {
-    const currentPhotos = await withTenantTx(
-      { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
-      async (client) => {
-        const res = await client.query<{ cnt: string }>(
-          `SELECT COUNT(DISTINCT k)::text AS cnt
-           FROM (
-             SELECT primary_image_key AS k FROM public.products WHERE tenant_id = $1 AND primary_image_key IS NOT NULL
-             UNION ALL
-             SELECT unnest(gallery_keys) AS k FROM public.products WHERE tenant_id = $1
-           ) imgs
-           WHERE k IS NOT NULL AND k <> ''`,
-          [ctx.tenant!.id]
-        );
-        return Number(res.rows[0]?.cnt ?? 0);
-      }
-    );
-    if (currentPhotos >= maxPhotos) {
+  // Desktop users store files on their own local PC hard drive — never impose artificial cloud storage/photo caps!
+  if (!isDesktopMode()) {
+    const maxBytes = ctx.tenant.max_storage_mb * 1024 * 1024;
+    if (ctx.tenant.storage_used_bytes + contentLength > maxBytes) {
       return NextResponse.json(
-        {
-          error: `Product photo limit reached (${currentPhotos}/${maxPhotos} photos). Delete old photos or ask your administrator to increase your photo limit.`,
-        },
+        { error: `Storage quota exceeded (${ctx.tenant.max_storage_mb} MB).` },
         { status: 403 }
       );
+    }
+
+    // Enforce per-tenant R2 product photo cap on Cloud (configurable by Platform Super Admin)
+    const maxPhotos = Math.max(10, Number(ctx.tenant.max_product_photos ?? 200));
+    if (purpose === "product_full") {
+      const currentPhotos = await withTenantTx(
+        { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+        async (client) => {
+          const res = await client.query<{ cnt: string }>(
+            `SELECT COUNT(DISTINCT k)::text AS cnt
+             FROM (
+               SELECT primary_image_key AS k FROM public.products WHERE tenant_id = $1 AND primary_image_key IS NOT NULL
+               UNION ALL
+               SELECT unnest(gallery_keys) AS k FROM public.products WHERE tenant_id = $1
+             ) imgs
+             WHERE k IS NOT NULL AND k <> ''`,
+            [ctx.tenant!.id]
+          );
+          return Number(res.rows[0]?.cnt ?? 0);
+        }
+      );
+      if (currentPhotos >= maxPhotos) {
+        return NextResponse.json(
+          {
+            error: `Product photo limit reached (${currentPhotos}/${maxPhotos} photos). Delete old photos or ask your administrator to increase your photo limit.`,
+          },
+          { status: 403 }
+        );
+      }
     }
   }
 

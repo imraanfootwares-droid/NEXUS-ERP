@@ -1,9 +1,17 @@
 import { z } from "zod";
 
 const envSchema = z.object({
-  DEPLOYMENT_TARGET: z.enum(["vercel", "vps", "cloudflare"]).default("vercel"),
+  // "vercel" is still accepted so an old saved setting cannot reset every other value.
+  DEPLOYMENT_TARGET: z.enum(["cloudflare", "vps", "desktop", "vercel"]).default("cloudflare"),
   NEXT_PUBLIC_APP_DOMAIN: z.string().default("localhost:3000"),
   NEXT_PUBLIC_APP_URL: z.string().default("http://localhost:3000"),
+
+  NEXUS_DATA_DIR: z.string().optional(),
+  NEXUS_LICENSE_SERVER_URL: z.string().optional(),
+  NEXUS_CLOUD_URL: z.string().optional(),
+  NEXUS_LICENSE_PUBLIC_KEY: z.string().optional(),
+  NEXUS_LICENSE_PRIVATE_KEY: z.string().optional(),
+  NEXUS_BACKUP_ENCRYPTION_KEY: z.string().optional(),
 
   APP_OWNER_EMAIL: z.string().email().optional(),
   APP_OWNER_NAME: z.string().default("Application Owner"),
@@ -53,6 +61,10 @@ export const env: EnvValues = new Proxy({} as EnvValues, {
   },
 });
 
+export function isDesktopMode(): boolean {
+  return readEnv().DEPLOYMENT_TARGET === "desktop";
+}
+
 export const isConfigured = {
   get db() {
     const current = readEnv();
@@ -64,6 +76,7 @@ export const isConfigured = {
   },
   get storage() {
     const current = readEnv();
+    if (current.DEPLOYMENT_TARGET === "desktop") return true;
     return Boolean(
       current.S3_ENDPOINT &&
         current.S3_ACCESS_KEY_ID &&

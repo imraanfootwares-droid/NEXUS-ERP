@@ -2,14 +2,13 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Download, Network, Plus, Search } from "lucide-react";
+import { ArrowRight, Download, Search, ShieldCheck } from "lucide-react";
 import { Paged } from "@/components/ui/pagination";
 import { formatCompactInr, percentChange, type TrendSeries } from "@/lib/analytics/trend";
 import type { TierKey } from "@/lib/constants/saas";
 import {
   NeedleChart,
   PixelTrendChart,
-  Segmented,
   StatTray,
   StatusPill,
   TrayCard,
@@ -41,8 +40,6 @@ export interface SparkFeatureRow {
   tierCount: number;
   overrideCount: number;
 }
-
-const TABLE_TABS = ["Workspaces", "Audit Log"] as const;
 
 const CATEGORY_SHORT: Array<[string, string]> = [
   ["Core", "CORE"],
@@ -76,7 +73,7 @@ function downloadCsv(tenants: SparkTenantRow[]) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = "nexus-erp-tenants.csv";
+  a.download = "nexus-erp-customers.csv";
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -95,6 +92,7 @@ export function SparkPlatformDashboard({
   trend,
   newTenantsByMonth,
   newUsersByMonth,
+  waitingApproval,
   resetQueueSlot,
 }: {
   ownerName: string;
@@ -110,10 +108,11 @@ export function SparkPlatformDashboard({
   trend: TrendSeries;
   newTenantsByMonth: number[];
   newUsersByMonth: number[];
+  /** Sign-ups the Super Admin has not decided on yet. */
+  waitingApproval: number;
   resetQueueSlot?: React.ReactNode;
 }) {
-  const [tableSearch, setTableSearch] = useState("");
-  const [tableTab, setTableTab] = useState<(typeof TABLE_TABS)[number]>("Workspaces");
+  const [search, setSearch] = useState("");
 
   const activeTenants = tenants.filter((t) => t.status === "active").length;
   const totalSeats = tenants.reduce((s, t) => s + t.max_users, 0);
@@ -142,19 +141,11 @@ export function SparkPlatformDashboard({
   const lastMonth = months[months.length - 2];
   const billed = (p?: { collected: number; outstanding: number }) => (p ? p.collected + p.outstanding : 0);
 
-  const filteredTenants = useMemo(() => {
-    const q = tableSearch.trim().toLowerCase();
-    if (!q) return tenants;
-    return tenants.filter((t) =>
-      [t.name, t.slug, t.vertical_key, t.status].some((v) => v.toLowerCase().includes(q))
-    );
-  }, [tenants, tableSearch]);
-
   const filteredAudits = useMemo(() => {
-    const q = tableSearch.trim().toLowerCase();
+    const q = search.trim().toLowerCase();
     if (!q) return audits;
     return audits.filter((a) => a.action.toLowerCase().includes(q) || (a.entity_type ?? "").toLowerCase().includes(q));
-  }, [audits, tableSearch]);
+  }, [audits, search]);
 
   return (
     <div className="space-y-3.5">
@@ -164,31 +155,39 @@ export function SparkPlatformDashboard({
           <span className="inline-flex h-8 items-center rounded-lg bg-white px-2.5 font-mono text-[11.5px] text-[#55555b] shadow-[0_1px_2px_rgba(0,0,0,.05),0_0_0_1px_rgba(0,0,0,.08)]">
             {todayLabel}
           </span>
-          <Link
-            href="/platform/organisation"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-medium text-[#27272a] shadow-[0_1px_2px_rgba(0,0,0,.05),0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#fafafa]"
-          >
-            <Network className="h-3.5 w-3.5" />
-            Organisation
-          </Link>
           <button
             type="button"
             onClick={() => downloadCsv(tenants)}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#171717] px-2.5 text-xs font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,.25),inset_0_1px_0_rgba(255,255,255,.12)] transition-colors hover:bg-[#2a2a2a]"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            Export customers
           </button>
         </div>
       </div>
 
+      {waitingApproval > 0 ? (
+        <Link
+          href="/platform/tenants?show=approval"
+          className="flex items-center gap-3 rounded-[14px] border border-amber-300 bg-amber-50 px-4 py-3 hover:bg-amber-100"
+        >
+          <ShieldCheck className="h-5 w-5 shrink-0 text-amber-700" />
+          <span className="min-w-0 flex-1 text-[13px] font-semibold text-[#171717]">
+            {waitingApproval} new {waitingApproval === 1 ? "sign-up is" : "sign-ups are"} waiting for your approval
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800">
+            Review <ArrowRight className="h-3.5 w-3.5" />
+          </span>
+        </Link>
+      ) : null}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatTray
-          label="Active Tenants"
+          label="Active customers"
           value={activeTenants}
           unit={`of ${tenants.length}`}
           needles={newTenantsByMonth}
-          footnote="New workspaces by month"
+          footnote="New customers by month"
         />
         <StatTray
           label="Active Staff"
@@ -213,11 +212,11 @@ export function SparkPlatformDashboard({
       </div>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,2.15fr)_minmax(0,1fr)]">
-        <TrayCard title="Billing Trend" hint="Real invoices across all workspaces, in IST">
+        <TrayCard title="Billing Trend" hint="Real invoices across all customers, in IST">
           <PixelTrendChart series={trend} format={formatCompactInr} />
         </TrayCard>
 
-        <TrayCard title="Module Adoption" hint="Share of workspaces using each module group">
+        <TrayCard title="Module Adoption" hint="Share of customers using each module group">
           <div className="p-4">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -235,7 +234,7 @@ export function SparkPlatformDashboard({
                 height={190}
                 max={100}
                 format={(n) => `${Math.round(n)}%`}
-                emptyMessage="No workspaces yet"
+                emptyMessage="No customers yet"
                 items={adoption}
                 valueLabel="Plan"
                 extraLabel="Custom"
@@ -250,103 +249,48 @@ export function SparkPlatformDashboard({
       <TrayCard
         title="Recent Activity"
         action={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Segmented label="Table view" options={TABLE_TABS} value={tableTab} onChange={setTableTab} />
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#a3a3a8]" />
-              <input
-                type="search"
-                aria-label={`Search ${tableTab.toLowerCase()}`}
-                value={tableSearch}
-                onChange={(e) => setTableSearch(e.target.value)}
-                placeholder={`Search ${tableTab.toLowerCase()}...`}
-                className="h-[30px] w-40 rounded-lg bg-white pl-8 pr-2 text-xs text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.07)] placeholder:text-[#a3a3a8] focus:shadow-[0_0_0_1px_#171717] focus:outline-none sm:w-52"
-              />
-            </div>
-            <Link
-              href="/platform/tenants"
-              className="inline-flex h-[30px] items-center gap-1 rounded-lg bg-white px-2.5 text-xs font-medium text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.07)] hover:bg-[#fafafa]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Tenant
-            </Link>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#a3a3a8]" />
+            <input
+              type="search"
+              aria-label="Search recent activity"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search activity..."
+              className="h-[30px] w-40 rounded-lg bg-white pl-8 pr-2 text-xs text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.07)] placeholder:text-[#a3a3a8] focus:shadow-[0_0_0_1px_#171717] focus:outline-none sm:w-52"
+            />
           </div>
         }
         bodyClassName="overflow-x-auto"
       >
-        {tableTab === "Workspaces" ? (
-          <table className="w-full text-left">
-            <thead className="border-b border-[#ececee]">
+        <table className="w-full text-left">
+          <thead className="border-b border-[#ececee]">
+            <tr>
+              <th className="px-4 py-2.5">Event</th>
+              <th className="px-4 py-2.5">Entity</th>
+              <th className="px-4 py-2.5 text-right">Timestamp</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#f1f1f2]">
+            {filteredAudits.length === 0 ? (
               <tr>
-                {["Slug", "Workspace", "Vertical", "Status", "Seats", "Tier", "Storage"].map((h) => (
-                  <th key={h} className="px-4 py-2.5">{h}</th>
-                ))}
-                <th className="px-4 py-2.5 text-right">Actions</th>
+                <td colSpan={3} className="py-10 text-center text-[#77777d]">No activity found.</td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f1f1f2]">
-              {filteredTenants.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-[#77777d]">
-                    {tenants.length === 0 ? "No workspaces yet." : "No workspaces match your search."}
+            ) : (
+              <Paged items={filteredAudits} size={8} asRow>{(pagedRows) => pagedRows.map((a) => (
+                <tr key={a.id}>
+                  <td className="px-4 py-2.5 font-medium text-[#171717]">{a.action}</td>
+                  <td className="px-4 py-2.5">
+                    <StatusPill tone="neutral">{a.entity_type || "platform"}</StatusPill>
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono text-[11px] text-[#77777d]" suppressHydrationWarning>
+                    {new Date(a.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
                   </td>
                 </tr>
-              ) : (
-                <Paged items={filteredTenants} size={8} asRow>{(pagedRows) => pagedRows.map((t) => (
-                  <tr key={t.id}>
-                    <td className="px-4 py-2.5 font-mono text-[#a3a3a8]">/{t.slug}</td>
-                    <td className="px-4 py-2.5 font-medium text-[#171717]">{t.name}</td>
-                    <td className="px-4 py-2.5 capitalize text-[#55555b]">{t.vertical_key}</td>
-                    <td className="px-4 py-2.5">
-                      <StatusPill tone={t.status === "active" ? "success" : "warning"}>{t.status}</StatusPill>
-                    </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">{t.active_users} / {t.max_users}</td>
-                    <td className="px-4 py-2.5 font-mono uppercase text-[#55555b]">{t.tier.replace("tier_", "T")}</td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums text-[#55555b]">{t.storage_mb} MB</td>
-                    <td className="px-4 py-2 text-right">
-                      <Link
-                        href={`/platform/tenants/${t.id}`}
-                        aria-label={`Open ${t.name}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white text-[#55555b] shadow-[0_0_0_1px_rgba(0,0,0,.08)] transition-colors hover:bg-[#171717] hover:text-white"
-                      >
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}</Paged>
-              )}
-            </tbody>
-          </table>
-        ) : (
-          <table className="w-full text-left">
-            <thead className="border-b border-[#ececee]">
-              <tr>
-                <th className="px-4 py-2.5">Event</th>
-                <th className="px-4 py-2.5">Entity</th>
-                <th className="px-4 py-2.5 text-right">Timestamp</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f1f1f2]">
-              {filteredAudits.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="py-10 text-center text-[#77777d]">No audit events found.</td>
-                </tr>
-              ) : (
-                <Paged items={filteredAudits} size={8} asRow>{(pagedRows) => pagedRows.map((a) => (
-                  <tr key={a.id}>
-                    <td className="px-4 py-2.5 font-medium text-[#171717]">{a.action}</td>
-                    <td className="px-4 py-2.5">
-                      <StatusPill tone="neutral">{a.entity_type || "platform"}</StatusPill>
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono text-[11px] text-[#77777d]" suppressHydrationWarning>
-                      {new Date(a.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
-                    </td>
-                  </tr>
-                ))}</Paged>
-              )}
-            </tbody>
-          </table>
-        )}
+              ))}</Paged>
+            )}
+          </tbody>
+        </table>
       </TrayCard>
     </div>
   );

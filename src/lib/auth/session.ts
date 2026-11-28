@@ -15,8 +15,9 @@ import {
 } from "@/lib/auth/access";
 import { getMockSessionContext, getMockState } from "@/lib/dev/mock-db";
 import { DEV_ROLE_COOKIE, isDevPreviewAllowed, parseDevPreviewRole } from "@/lib/dev/preview";
-import { isConfigured } from "@/lib/env";
+import { isConfigured, isDesktopMode } from "@/lib/env";
 import { withPlatformTx } from "@/lib/db";
+import { getDesktopLicenseStatus } from "@/lib/licensing/store";
 import type {
   BranchRow,
   ImpersonationState,
@@ -126,9 +127,9 @@ const loadSessionForScope = cache(async (scope: SessionScope): Promise<SessionCo
          SELECT id, tenant_id, is_platform_admin, role, full_name, email, username, phone,
                 session_version, must_change_password, is_active, tier_override,
                 access_blocked, access_block_message, access_block_amount, access_block_contact, access_blocked_at,
-                created_at
+                deleted_at, created_at
          FROM public.profiles
-         WHERE id = $1
+         WHERE id = $1 AND deleted_at IS NULL
        ),
        eff AS (
          SELECT
@@ -194,7 +195,10 @@ const loadSessionForScope = cache(async (scope: SessionScope): Promise<SessionCo
     }
 
     const tenant = row.tenant_row ?? null;
-    if (!tenant) return null;
+    if (!tenant || tenant.deleted_at) return null;
+    // Device secrets never travel with the session.
+    delete (tenant as unknown as Record<string, unknown>).desktop_device_token_hash;
+    delete (tenant as unknown as Record<string, unknown>).desktop_revoked_token_hash;
 
     const branches = Array.isArray(row.branches_json) ? row.branches_json : [];
     const assignedIds = Array.isArray(row.assigned_branch_ids_json)
@@ -202,19 +206,49 @@ const loadSessionForScope = cache(async (scope: SessionScope): Promise<SessionCo
       : [];
     const perms = Array.isArray(row.permissions_json) ? row.permissions_json : [];
 
+    const desktopLic = getDesktopLicenseStatus();
+    // In desktop mode:
+    // 1. ALWAYS trust ONLY the Ed25519-signed Super Admin license tier & overrides.
+    // 2. Lift cloud storage/photo/bill-revision caps because the user runs on their own local PC.
+    const effectiveTenant: TenantRow = desktopLic
+      ? {
+          ...tenant,
+          tier: desktopLic.tier,
+          feature_overrides: desktopLic.featureOverrides ?? {},
+          max_users: desktopLic.maxUsers ?? tenant.max_users,
+          max_branches: desktopLic.maxBranches ?? tenant.max_branches,
+          max_storage_mb: 1_000_000,
+          max_product_photos: 1_000_000,
+          max_revisions_per_bill: 1_000_000,
+          revision_retention_days: 36500,
+        }
+      : tenant;
+
+    const desktopBlock =
+      desktopLic?.locked
+        ? {
+            scope: "business" as const,
+            message: desktopLic.message,
+            amountDue: desktopLic.amountDue > 0 ? desktopLic.amountDue : null,
+            contact: desktopLic.contact,
+            blockedAt: desktopLic.dueDate,
+          }
+        : null;
+
     return {
       user: impersonation ? { ...user, role: "owner", tenant_id: activeTenantId } : user,
-      tenant,
+      tenant: effectiveTenant,
       branches,
       assignedBranchIds:
         effectiveRole === "owner" ? branches.map((b) => b.id) : assignedIds,
       permissions: resolveRolePermissions(effectiveRole, perms),
       // Support sessions see the whole business; everyone else is limited by their tier.
       enabledFeatures: impersonation
-        ? resolveAllFeatures(tenant)
-        : resolveUserFeatures(tenant, user.tier_override),
+        ? resolveAllFeatures(effectiveTenant)
+        : resolveUserFeatures(effectiveTenant, user.tier_override),
       impersonation,
-      accessBlock: impersonation ? null : resolveAccessBlock(tenant, user),
+      wrongApp: !impersonation && !isDesktopMode() && tenant.app_channel === "desktop",
+      accessBlock: impersonation ? null : desktopBlock ?? resolveAccessBlock(effectiveTenant, user),
     };
   });
 });

@@ -1,6 +1,8 @@
 ﻿import React from "react";
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import { amountInWordsIndian } from "@/lib/gst/calculator";
+import { GOODS_COPIES, sharedRate, taxSummary } from "@/lib/gst/summary";
+import { inBackground } from "@/lib/pdf/in-background";
 
 const styles = StyleSheet.create({
   page: { padding: 24, fontSize: 9, fontFamily: "Helvetica", color: "#0f172a" },
@@ -49,6 +51,8 @@ export interface InvoicePdfData {
   shipToAddress?: string | null;
   placeOfSupply?: string | null;
   supplyType: string;
+  supplierState?: string | null;
+  againstInvoice?: string | null;
   subtotal: number;
   discountAmount: number;
   taxableAmount: number;
@@ -59,6 +63,9 @@ export interface InvoicePdfData {
   grandTotal: number;
   paidAmount: number;
   dueAmount: number;
+  creditRedeemed?: number;
+  /** "cancelled" and "draft" bills are stamped so they cannot pass as real ones. */
+  status?: string | null;
   items: Array<{
     product_name: string;
     sku?: string | null;
@@ -66,6 +73,11 @@ export interface InvoicePdfData {
     qty: number;
     unit_price: number;
     gst_rate: number;
+    taxable_value?: number;
+    cgst?: number;
+    sgst?: number;
+    igst?: number;
+    unit?: string | null;
     line_total: number;
   }>;
   terms?: string;
@@ -92,10 +104,39 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
       : showGstDetails
       ? "TAX INVOICE"
       : "INVOICE";
+  const stamp =
+    data.status === "cancelled" ? "CANCELLED BILL - NOT VALID" : data.status === "draft" ? "DRAFT - NOT A BILL" : null;
+  // Listed prices, then discount and tax, then round off: the bill must add up.
+  const itemsTotal = data.items.reduce((sum, it) => sum + Number(it.qty) * Number(it.unit_price), 0);
+  const taxOnTop = data.grandTotal - data.roundOff - (itemsTotal - data.discountAmount);
+  const money = (n: number) => `Rs.${Number(n).toFixed(2)}`;
+  const interState = data.supplyType === "inter_state";
+  const summary = taxSummary(data.items);
+  const num = (n: number) => Number(n || 0).toFixed(2);
+  /** One cell of the tax table. */
+  const taxCell = (text: string, key: string, wide = false) => (
+    <Text key={key} style={{ flex: wide ? 1.4 : 1, textAlign: wide ? "left" : "right", paddingHorizontal: 3 }}>{text}</Text>
+  );
+  const taxRow = (cells: string[], key: string, bold = false) => (
+    <View key={key} wrap={false} style={{ flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: "#94a3b8", paddingVertical: 2.5, fontSize: 7.5, fontWeight: bold ? "bold" : "normal" }}>
+      {cells.map((c, i) => taxCell(c, `${key}-${i}`, i === 0))}
+    </View>
+  );
+  const totalRow = (label: string, value: string) => (
+    <View style={styles.totalLine}>
+      <Text>{label}</Text>
+      <Text>{value}</Text>
+    </View>
+  );
 
   const doc = (
     <Document>
       <Page size="A4" style={styles.page}>
+        {stamp ? (
+          <Text style={{ borderWidth: 1.5, borderColor: "#be123c", color: "#be123c", fontSize: 13, fontWeight: "bold", textAlign: "center", padding: 5, marginBottom: 10 }}>
+            {stamp}
+          </Text>
+        ) : null}
         <View style={styles.header}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, maxWidth: "65%" }}>
             {/* eslint-disable-next-line jsx-a11y/alt-text */}
@@ -113,12 +154,16 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
               {data.branchPhone && <Text style={styles.subtitle}>Phone: {data.branchPhone}</Text>}
               {data.branchEmail && <Text style={styles.subtitle}>Email: {data.branchEmail}</Text>}
               {allowGst && data.branchGstin && <Text style={styles.subtitle}>GSTIN: {data.branchGstin}</Text>}
+              {showGstDetails && data.supplierState && <Text style={styles.subtitle}>State: {data.supplierState}</Text>}
             </View>
           </View>
           <View style={{ alignItems: "flex-end" }}>
             <Text style={{ fontSize: 12, fontWeight: "bold", color: data.accentColor || "#0f172a" }}>
               {docTitle}
             </Text>
+            {showGstDetails && data.invoiceType === "sale" ? (
+              <Text style={{ fontSize: 8, fontWeight: "bold", marginTop: 2 }}>{GOODS_COPIES[0]}</Text>
+            ) : null}
             <Text style={styles.subtitle}>No: {data.invoiceNumber}</Text>
             <Text style={styles.subtitle}>
               Date:{" "}
@@ -153,8 +198,10 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
           {allowHsn && <Text style={styles.colSmall}>HSN</Text>}
           <Text style={styles.colSmall}>Qty</Text>
           <Text style={styles.colSmall}>Rate</Text>
+          {showGstDetails && <Text style={styles.colSmall}>Taxable</Text>}
           {showGstDetails && <Text style={styles.colSmall}>GST%</Text>}
-          <Text style={styles.colSmall}>Total</Text>
+          {showGstDetails && <Text style={styles.colSmall}>Tax</Text>}
+          <Text style={styles.colSmall}>Amount</Text>
         </View>
 
         {data.items.map((it, idx) => (
@@ -163,18 +210,26 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
               {it.product_name} {it.sku ? `(${it.sku})` : ""}
             </Text>
             {allowHsn && <Text style={styles.colSmall}>{it.hsn_code || "-"}</Text>}
-            <Text style={styles.colSmall}>{it.qty}</Text>
-            <Text style={styles.colSmall}>Rs.{Number(it.unit_price).toFixed(2)}</Text>
+            <Text style={styles.colSmall}>{it.qty}{it.unit ? ` ${it.unit}` : ""}</Text>
+            {/* On a GST invoice the rate is the price of one piece before tax. */}
+            <Text style={styles.colSmall}>
+              {showGstDetails && Number(it.qty) > 0 ? num(Number(it.taxable_value ?? 0) / Number(it.qty)) : money(it.unit_price)}
+            </Text>
+            {showGstDetails && <Text style={styles.colSmall}>{num(Number(it.taxable_value ?? 0))}</Text>}
+            {showGstDetails && <Text style={styles.colSmall}>{Number(it.gst_rate || 0)}%</Text>}
             {showGstDetails && (
-              <Text style={styles.colSmall}>
-                {Number(it.gst_rate || 0) > 0 ? `${it.gst_rate}%` : "-"}
-              </Text>
+              <Text style={styles.colSmall}>{num(Number(it.cgst ?? 0) + Number(it.sgst ?? 0) + Number(it.igst ?? 0))}</Text>
             )}
-            <Text style={styles.colSmall}>Rs.{Number(it.line_total).toFixed(2)}</Text>
+            <Text style={styles.colSmall}>
+              {showGstDetails ? num(it.line_total) : money(Number(it.qty) * Number(it.unit_price))}
+            </Text>
           </View>
         ))}
 
-        <View style={styles.totalsBox}>
+        <View style={styles.totalsBox} wrap={false}>
+          {data.discountAmount > 0 && totalRow("Items", money(itemsTotal))}
+          {data.discountAmount > 0 && totalRow("Discount", `-${money(data.discountAmount)}`)}
+          {!showGstDetails && taxOnTop > 0.004 && totalRow("Tax", money(taxOnTop))}
           {showGstDetails && (
             <View style={styles.totalLine}>
               <Text>Taxable Value</Text>
@@ -183,26 +238,29 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
           )}
           {showGstDetails && data.cgstAmount > 0 && (
             <View style={styles.totalLine}>
-              <Text>CGST</Text>
+              <Text>CGST {sharedRate(data.items, 2)}</Text>
               <Text>Rs.{Number(data.cgstAmount).toFixed(2)}</Text>
             </View>
           )}
           {showGstDetails && data.sgstAmount > 0 && (
             <View style={styles.totalLine}>
-              <Text>SGST</Text>
+              <Text>SGST {sharedRate(data.items, 2)}</Text>
               <Text>Rs.{Number(data.sgstAmount).toFixed(2)}</Text>
             </View>
           )}
           {showGstDetails && data.igstAmount > 0 && (
             <View style={styles.totalLine}>
-              <Text>IGST</Text>
+              <Text>IGST {sharedRate(data.items, 1)}</Text>
               <Text>Rs.{Number(data.igstAmount).toFixed(2)}</Text>
             </View>
           )}
+          {Math.abs(data.roundOff) >= 0.005 &&
+            totalRow("Round off", `${data.roundOff > 0 ? "+" : "-"}${money(Math.abs(data.roundOff))}`)}
           <View style={[styles.totalLine, styles.grandTotal]}>
             <Text>Grand Total</Text>
             <Text>Rs.{Number(data.grandTotal).toFixed(2)}</Text>
           </View>
+          {Number(data.creditRedeemed ?? 0) > 0 && totalRow("Store credit used", money(Number(data.creditRedeemed)))}
           <View style={styles.totalLine}>
             <Text>Paid / Due</Text>
             <Text>
@@ -214,6 +272,42 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
         <Text style={{ marginTop: 12, fontSize: 8.5, fontWeight: "bold", color: "#0f172a" }}>
           Amount in Words: {amountInWordsIndian(data.grandTotal)}
         </Text>
+        {showGstDetails ? (
+          <View style={{ marginTop: 8, borderTopWidth: 0.75, borderTopColor: "#0f172a" }}>
+            {taxRow(
+              interState
+                ? ["HSN/SAC", "Taxable value", "IGST rate", "IGST amount", "Total tax"]
+                : ["HSN/SAC", "Taxable value", "CGST rate", "CGST amount", "SGST rate", "SGST amount", "Total tax"],
+              "head",
+              true
+            )}
+            {summary.rows.map((r) =>
+              taxRow(
+                interState
+                  ? [r.hsn === "\u2014" ? "-" : r.hsn, num(r.taxable), `${r.rate}%`, num(r.igst), num(r.igst)]
+                  : [r.hsn === "\u2014" ? "-" : r.hsn, num(r.taxable), `${r.rate / 2}%`, num(r.cgst), `${r.rate / 2}%`, num(r.sgst), num(r.cgst + r.sgst)],
+                `${r.hsn}-${r.rate}`
+              )
+            )}
+            {taxRow(
+              interState
+                ? ["Total", num(summary.total.taxable), "", num(summary.total.igst), num(summary.total.igst)]
+                : ["Total", num(summary.total.taxable), "", num(summary.total.cgst), "", num(summary.total.sgst), num(summary.total.cgst + summary.total.sgst)],
+              "total",
+              true
+            )}
+            <Text style={{ fontSize: 7.5, fontWeight: "bold", marginTop: 3 }}>
+              {[
+                data.againstInvoice ? `Against invoice: ${data.againstInvoice}` : null,
+                data.supplierState ? `Supplier state: ${data.supplierState}` : null,
+                data.placeOfSupply ? `Place of supply: ${data.placeOfSupply}` : null,
+                "Tax payable on reverse charge: No",
+              ]
+                .filter(Boolean)
+                .join("   |   ")}
+            </Text>
+          </View>
+        ) : null}
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end", marginTop: 14, borderTopWidth: 0.75, borderTopColor: "#cbd5e1", paddingTop: 8 }}>
           <View style={{ maxWidth: "55%" }}>
             {data.bankDetails && (data.bankDetails.bank_name || data.bankDetails.account_number) && (
@@ -242,6 +336,25 @@ export async function renderInvoicePdfBuffer(data: InvoicePdfData): Promise<Buff
   return Buffer.from(await renderToBuffer(doc));
 }
 
+/**
+ * Long lists are given to the PDF engine one page at a time. Left on one flowing
+ * page, its time grows with the square of the length: minutes for a large shop.
+ */
+function intoPages<T>(items: T[], first: number, next: number, weight: (item: T) => number = () => 1): T[][] {
+  const pages: T[][] = [[]];
+  let used = 0;
+  for (const item of items) {
+    const size = weight(item);
+    if (used > 0 && used + size > (pages.length === 1 ? first : next)) {
+      pages.push([]);
+      used = 0;
+    }
+    pages[pages.length - 1].push(item);
+    used += size;
+  }
+  return pages;
+}
+
 export interface CataloguePdfData {
   tenantName: string;
   logoUrl?: string | null;
@@ -264,7 +377,9 @@ export interface CataloguePdfData {
   }>;
 }
 
-export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<Buffer> {
+export const renderCataloguePdfBuffer = inBackground("catalogue", renderCatalogueHere, (data) => data.items.length > 100);
+
+export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffer> {
   const monogram =
     data.tenantName
       .split(/\s+/)
@@ -275,9 +390,14 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
   const cleanAscii = (v: string) =>
     v.replace(/[\u2013\u2014]/g, "-").replace(/\u2022/g, "|").replace(/\u20b9/g, "Rs.");
 
+  // Two products across: two rows under the heading, three on every later page.
+  const pages = intoPages(data.items, 4, 6);
+
   const doc = (
     <Document>
+      {pages.map((items, pageIndex) => (
       <Page
+        key={pageIndex}
         size="A4"
         style={{
           paddingTop: 22,
@@ -290,6 +410,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
         }}
       >
         {/* Frosted-Glass Inspired Storefront Header Card */}
+        {pageIndex === 0 && (
         <View
           style={{
             backgroundColor: "#ffffff",
@@ -378,6 +499,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
             ) : null}
           </View>
         </View>
+        )}
 
         {/* 2-Column Product Cards Grid matching Storefront Cards */}
         <View
@@ -387,7 +509,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
             justifyContent: "space-between",
           }}
         >
-          {data.items.slice(0, 150).map((it, idx) => {
+          {items.map((it, idx) => {
             const metaParts = [it.modelCode, it.category || "", it.brand || ""].filter(Boolean);
             const shortDesc =
               it.description && it.description.trim().length > 0
@@ -400,6 +522,9 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                 wrap={false}
                 style={{
                   width: "48.8%",
+                  // A fixed height keeps every page exactly full.
+                  height: 248,
+                  overflow: "hidden",
                   backgroundColor: "#ffffff",
                   borderWidth: 1,
                   borderColor: "#e2e8f0",
@@ -411,7 +536,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                 {/* Image Box */}
                 <View
                   style={{
-                    height: 128,
+                    height: 116,
                     backgroundColor: "#f8fafc",
                     borderWidth: 1,
                     borderColor: "#eef2f6",
@@ -429,7 +554,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                       src={it.imageUrl}
                       style={{
                         width: "100%",
-                        height: 114,
+                        height: 102,
                         objectFit: "contain",
                       }}
                     />
@@ -457,10 +582,10 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                 </View>
 
                 {/* Product Title & Code */}
-                <Text style={{ fontSize: 10.5, fontWeight: "bold", color: "#171717" }}>
+                <Text style={{ fontSize: 10.5, fontWeight: "bold", color: "#171717", maxLines: 2, textOverflow: "ellipsis" }}>
                   {cleanAscii(it.name)}
                 </Text>
-                <Text style={{ fontSize: 7.8, color: "#64748b", marginTop: 2 }}>
+                <Text style={{ fontSize: 7.8, color: "#64748b", marginTop: 2, maxLines: 1, textOverflow: "ellipsis" }}>
                   {cleanAscii(metaParts.join("  |  "))}
                 </Text>
 
@@ -476,7 +601,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                           paddingVertical: 2,
                         }}
                       >
-                        <Text style={{ fontSize: 7.2, color: "#334155" }}>
+                        <Text style={{ fontSize: 7.2, color: "#334155", maxLines: 1 }}>
                           Sizes: {cleanAscii(it.sizes)}
                         </Text>
                       </View>
@@ -499,7 +624,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                 )}
 
                 {shortDesc && (
-                  <Text style={{ fontSize: 7.5, color: "#64748b", marginTop: 4, lineHeight: 1.3 }}>
+                  <Text style={{ fontSize: 7.5, color: "#64748b", marginTop: 4, lineHeight: 1.3, maxLines: 2, textOverflow: "ellipsis" }}>
                     {cleanAscii(shortDesc)}
                   </Text>
                 )}
@@ -508,7 +633,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                 {data.priceLabel !== "Hide" && it.price != null && (
                   <View
                     style={{
-                      marginTop: 7,
+                      marginTop: "auto",
                       paddingTop: 6,
                       borderTopWidth: 1,
                       borderTopColor: "#f1f5f9",
@@ -518,7 +643,7 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
                     }}
                   >
                     <Text style={{ fontSize: 12, fontWeight: "bold", color: "#171717" }}>
-                      Rs. {Number(it.price).toLocaleString("en-IN")}
+                      Rs. {Number(it.price).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(Number(it.price)) ? 0 : 2, maximumFractionDigits: 2 })}
                     </Text>
                     <View
                       style={{
@@ -563,12 +688,14 @@ export async function renderCataloguePdfBuffer(data: CataloguePdfData): Promise<
           />
         </View>
       </Page>
+      ))}
     </Document>
   );
   return Buffer.from(await renderToBuffer(doc));
 }
 
 export interface ChallanPdfData {
+  logoUrl?: string | null;
   tenantName: string;
   docNumber: string;
   docType: string;
@@ -601,11 +728,15 @@ export async function renderChallanPdfBuffer(data: ChallanPdfData): Promise<Buff
     <Document>
       <Page size="A4" style={styles.page}>
         <View style={styles.header}>
-          <View>
-            <Text style={styles.title}>{data.tenantName}</Text>
-            <Text style={styles.subtitle}>
-              {isTaxInvoice ? "BRANCH TRANSFER TAX INVOICE (IGST)" : "STOCK TRANSFER DELIVERY CHALLAN"}
-            </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            {/* eslint-disable-next-line jsx-a11y/alt-text */}
+            {data.logoUrl ? <Image src={data.logoUrl} style={{ width: 44, height: 44, objectFit: "contain" }} /> : null}
+            <View>
+              <Text style={styles.title}>{data.tenantName}</Text>
+              <Text style={styles.subtitle}>
+                {isTaxInvoice ? "BRANCH TRANSFER TAX INVOICE (IGST)" : "STOCK TRANSFER DELIVERY CHALLAN"}
+              </Text>
+            </View>
           </View>
           <View style={{ alignItems: "flex-end" }}>
             <Text style={{ fontSize: 12, fontWeight: "bold" }}>{data.docNumber}</Text>
@@ -714,13 +845,26 @@ export interface PartyLedgerPdfData {
   closingBalance: number;
 }
 
-export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Promise<Buffer> {
+export const renderPartyLedgerPdfBuffer = inBackground("party-ledger", renderPartyLedgerHere, (data) => data.rows.length > 200);
+
+export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<Buffer> {
   const fmtMoney = (n: number) =>
     Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+  // A very long statement is laid out in sections of about this many lines.
+  const sections = intoPages(
+    data.rows.map((r, index) => ({ r, index })),
+    150,
+    150,
+    ({ r }) => 1 + r.items.length
+  );
+
   const doc = (
     <Document>
-      <Page size="A4" style={{ padding: 20, fontSize: 8, fontFamily: "Helvetica", color: "#171717", backgroundColor: "#ffffff" }}>
+      {sections.map((section, sectionIndex) => (
+      <Page key={sectionIndex} size="A4" style={{ padding: 20, fontSize: 8, fontFamily: "Helvetica", color: "#171717", backgroundColor: "#ffffff" }}>
+        {sectionIndex === 0 && (
+        <>
         {/* Header */}
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", borderBottomWidth: 1.5, borderBottomColor: "#171717", paddingBottom: 8, marginBottom: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "60%" }}>
@@ -778,6 +922,9 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
           </View>
         </View>
 
+        </>
+        )}
+
         {/* Main Ledger Table Container */}
         <View style={{ borderWidth: 0.75, borderColor: "#d4d4d8", borderRadius: 6, overflow: "hidden" }}>
           {/* Table Column Headers */}
@@ -791,7 +938,7 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
             <Text style={{ width: "10%", textAlign: "right" }}>BUILT BY</Text>
           </View>
 
-          {data.rows.map((r, idx) => {
+          {section.map(({ r, index }) => {
             const hasItems = r.items.length > 0;
             const isPayment = r.credit > 0 && r.debit === 0;
             const extras = data.headerFields
@@ -801,8 +948,9 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
 
             return (
               <View
-                key={idx}
-                wrap={false}
+                key={index}
+                // A bill with very many items may run over onto the next page.
+                wrap={r.items.length > 25}
                 style={{
                   borderBottomWidth: 0.75,
                   borderBottomColor: "#e4e4e7",
@@ -921,6 +1069,7 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
           })}
 
           {/* Closing Total Row */}
+          {sectionIndex === sections.length - 1 && (
           <View style={{ flexDirection: "row", backgroundColor: "#f4f4f5", paddingVertical: 7, paddingHorizontal: 6, fontWeight: "bold", fontSize: 8 }}>
             <Text style={{ width: "54%", textAlign: "right", paddingRight: 8, color: "#3f3f46" }}>
               TOTAL / CLOSING BALANCE
@@ -935,8 +1084,10 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
               Rs.{fmtMoney(Math.abs(data.closingBalance))} {data.closingBalance >= 0 ? "Dr" : "Cr"}
             </Text>
           </View>
+          )}
         </View>
       </Page>
+      ))}
     </Document>
   );
 
@@ -944,6 +1095,8 @@ export async function renderPartyLedgerPdfBuffer(data: PartyLedgerPdfData): Prom
 }
 
 export interface StockValuationPdfData {
+  /** One photo (data URI) per product, in the same order; null when a product has none. */
+  photos?: Array<string | null>;
   tenantName: string;
   logoUrl?: string | null;
   branchScopeLabel: string;
@@ -977,13 +1130,27 @@ export interface StockValuationPdfData {
   }>;
 }
 
-export async function renderStockValuationPdfBuffer(data: StockValuationPdfData): Promise<Buffer> {
+export const renderStockValuationPdfBuffer = inBackground("stock-valuation", renderStockValuationHere, (data) => data.products.length > 200);
+
+export async function renderStockValuationHere(data: StockValuationPdfData): Promise<Buffer> {
+  const showPhotos = Boolean(data.photos?.some(Boolean));
   const fmt = (n: number) =>
     `Rs.${Math.round(Number(n || 0)).toLocaleString("en-IN")}`;
 
+  // Rows of one fixed height, with room left for the heading and the grand total.
+  const rowHeight = showPhotos ? 34 : 26;
+  const pages = intoPages(
+    data.products.map((p, index) => ({ p, index })),
+    showPhotos ? 10 : 14,
+    showPhotos ? 14 : 19
+  );
+
   const doc = (
     <Document>
-      <Page size="A4" orientation="landscape" style={{ padding: 20, fontSize: 8, fontFamily: "Helvetica", color: "#0f172a" }}>
+      {pages.map((rows, pageIndex) => (
+      <Page key={pageIndex} size="A4" orientation="landscape" style={{ padding: 20, fontSize: 8, fontFamily: "Helvetica", color: "#0f172a" }}>
+        {pageIndex === 0 && (
+        <>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", borderBottomWidth: 1.5, borderBottomColor: "#0f172a", paddingBottom: 8, marginBottom: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             {/* eslint-disable-next-line jsx-a11y/alt-text */}
@@ -1034,6 +1201,9 @@ export async function renderStockValuationPdfBuffer(data: StockValuationPdfData)
           </View>
         </View>
 
+        </>
+        )}
+
         <View style={{ flexDirection: "row", backgroundColor: "#0f172a", color: "#ffffff", paddingVertical: 5, paddingHorizontal: 4, fontWeight: "bold", fontSize: 7.5 }}>
           <Text style={{ width: "22%" }}>Product / Code</Text>
           <Text style={{ width: "10%" }}>Category</Text>
@@ -1046,10 +1216,18 @@ export async function renderStockValuationPdfBuffer(data: StockValuationPdfData)
           <Text style={{ width: "11%", textAlign: "right" }}>Wholesale Val</Text>
         </View>
 
-        {data.products.map((p, idx) => (
-          <View key={idx} style={{ flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: "#e2e8f0", paddingVertical: 3.5, paddingHorizontal: 4, fontSize: 7.5 }} wrap={false}>
-            <Text style={{ width: "22%" }}>{p.product_name} ({p.model_code})</Text>
-            <Text style={{ width: "10%", color: "#475569" }}>{p.category}</Text>
+        {rows.map(({ p, index }) => (
+          <View key={index} style={{ flexDirection: "row", height: rowHeight, overflow: "hidden", borderBottomWidth: 0.5, borderBottomColor: "#e2e8f0", paddingVertical: 3.5, paddingHorizontal: 4, fontSize: 7.5 }} wrap={false}>
+            <View style={{ width: "22%", flexDirection: "row", alignItems: "center", gap: 4 }}>
+              {showPhotos ? (
+                <View style={{ width: 26, height: 26 }}>
+                  {/* eslint-disable-next-line jsx-a11y/alt-text */}
+                  {data.photos?.[index] ? <Image src={data.photos[index]!} style={{ width: 26, height: 26, objectFit: "contain" }} /> : null}
+                </View>
+              ) : null}
+              <Text style={{ flex: 1, maxLines: 2, textOverflow: "ellipsis" }}>{p.product_name} ({p.model_code})</Text>
+            </View>
+            <Text style={{ width: "10%", color: "#475569", maxLines: 2, textOverflow: "ellipsis" }}>{p.category}</Text>
             <Text style={{ width: "8%", textAlign: "right", fontWeight: "bold" }}>{p.stock_qty} {p.uom}</Text>
             {data.showCostAndProfit && <Text style={{ width: "9%", textAlign: "right" }}>{fmt(p.unit_cost)}</Text>}
             <Text style={{ width: "9%", textAlign: "right" }}>{fmt(p.unit_retail)}</Text>
@@ -1060,6 +1238,7 @@ export async function renderStockValuationPdfBuffer(data: StockValuationPdfData)
           </View>
         ))}
 
+        {pageIndex === pages.length - 1 && (
         <View style={{ flexDirection: "row", borderTopWidth: 1.5, borderTopColor: "#0f172a", backgroundColor: "#f8fafc", paddingVertical: 5, paddingHorizontal: 4, marginTop: 4, fontWeight: "bold", fontSize: 8 }}>
           <Text style={{ width: "32%" }}>GRAND TOTAL ({data.summary.totalProducts} products)</Text>
           <Text style={{ width: "8%", textAlign: "right" }}>{data.summary.totalUnits}</Text>
@@ -1068,7 +1247,9 @@ export async function renderStockValuationPdfBuffer(data: StockValuationPdfData)
           <Text style={{ width: "11%", textAlign: "right" }}>{fmt(data.summary.totalRetailValue)}</Text>
           <Text style={{ width: "11%", textAlign: "right" }}>{fmt(data.summary.totalWholesaleValue)}</Text>
         </View>
+        )}
       </Page>
+      ))}
     </Document>
   );
 

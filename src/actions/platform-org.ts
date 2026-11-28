@@ -229,7 +229,7 @@ export async function setPersonTierAction(userId: string, tier: TierKey | null) 
     );
     return person.tenant_id;
   });
-  revalidatePath("/platform/permissions");
+  revalidatePath("/platform", "layout");
   revalidatePath("/platform/organisation");
   revalidatePath("/platform/tenants");
   revalidatePath(`/platform/tenants/${tenantId}`);

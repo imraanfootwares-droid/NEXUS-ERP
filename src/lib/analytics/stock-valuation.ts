@@ -79,18 +79,22 @@ export async function loadPeriodProfitSummary(
     `WITH sales AS (
        SELECT
          i.id,
+         i.invoice_type,
          (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS sale_date,
-         COALESCE(SUM(ii.line_total), 0) AS rev,
-         COALESCE(SUM(ii.qty * COALESCE(NULLIF(ii.cost_price_snapshot, 0), pv.avg_cost, pv.cost_price, 0)), 0) AS cogs,
-         COALESCE(SUM(ii.qty), 0) AS qty
+         CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
+           * COALESCE(SUM(ii.line_total), 0) AS rev,
+         CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
+           * COALESCE(SUM(ii.qty * COALESCE(NULLIF(ii.cost_price_snapshot, 0), NULLIF(pv.avg_cost, 0), NULLIF(pv.cost_price, 0), 0)), 0) AS cogs,
+         CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
+           * COALESCE(SUM(ii.qty), 0) AS qty
        FROM public.invoices i
        JOIN public.invoice_items ii ON ii.invoice_id = i.id AND ii.tenant_id = i.tenant_id
        LEFT JOIN public.product_variants pv ON pv.id = ii.variant_id
        WHERE i.tenant_id = $1
          AND i.branch_id = ANY($2::uuid[])
          AND i.status NOT IN ('draft', 'cancelled')
-         AND i.invoice_type = 'sale'
-       GROUP BY i.id, (i.created_at AT TIME ZONE 'Asia/Kolkata')::date
+         AND i.invoice_type IN ('sale', 'return_credit_note')
+       GROUP BY i.id, i.invoice_type, (i.created_at AT TIME ZONE 'Asia/Kolkata')::date
      ),
      now_ist AS (
        SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS today
@@ -98,27 +102,27 @@ export async function loadPeriodProfitSummary(
      SELECT
        COALESCE(SUM(rev) FILTER (WHERE sale_date = today), 0)::text AS today_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date = today), 0)::text AS today_cogs,
-       COUNT(*) FILTER (WHERE sale_date = today)::text AS today_bills,
+       COUNT(*) FILTER (WHERE sale_date = today AND invoice_type = 'sale')::text AS today_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date = today), 0)::text AS today_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= today - 6)::text AS week_bills,
+       COUNT(*) FILTER (WHERE sale_date >= today - 6 AND invoice_type = 'sale')::text AS week_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= date_trunc('month', today)::date)::text AS month_bills,
+       COUNT(*) FILTER (WHERE sale_date >= date_trunc('month', today)::date AND invoice_type = 'sale')::text AS month_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= date_trunc('year', today)::date)::text AS year_bills,
+       COUNT(*) FILTER (WHERE sale_date >= date_trunc('year', today)::date AND invoice_type = 'sale')::text AS year_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_qty,
 
        COALESCE(SUM(rev), 0)::text AS all_rev,
        COALESCE(SUM(cogs), 0)::text AS all_cogs,
-       COUNT(*)::text AS all_bills,
+       COUNT(*) FILTER (WHERE invoice_type = 'sale')::text AS all_bills,
        COALESCE(SUM(qty), 0)::text AS all_qty
      FROM sales, now_ist`,
     [tenantId, branchIds]

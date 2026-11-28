@@ -47,6 +47,8 @@ export const TIER_DEFAULT_FEATURES: Record<TierKey, FeatureKey[]> = {
     "data_exports_gst",
     "category_size_presets",
     "visual_product_builder",
+    "dynamic_stock_matrix",
+    "auto_stock_and_alerts",
   ],
   tier_2: [
     "mobile_pc_access",
@@ -86,6 +88,7 @@ export const TIER_DEFAULT_FEATURES: Record<TierKey, FeatureKey[]> = {
     "bill_photo_archive",
     "stock_transfers",
     "owner_profit_analytics",
+    "pdf_catalogue_export",
   ],
   tier_4: [...FEATURE_KEYS],
 };
@@ -160,10 +163,10 @@ export const FEATURE_META: Record<
     description: "Interactive block canvas to wire Product → Categories → Sizes → Fields with Normal & Visual builder toggle",
   },
   daily_backups: {
-    label: "Automated Daily Cloud Backups",
+    label: "Automatic Cloud Backups",
     minTier: "tier_3",
     category: "Core",
-    description: "Automated daily compressed snapshots to R2 (Tier 1 & 2 include 1-click manual export)",
+    description: "Compressed snapshots every two days to R2 (Tier 1 & 2 include 1-click manual export)",
   },
   bill_edit_history: {
     label: "Edit Bills, History & 1-Click Revert",
@@ -185,7 +188,7 @@ export const FEATURE_META: Record<
   },
   dynamic_stock_matrix: {
     label: "Size, Colour & Attribute Matrix",
-    minTier: "tier_2",
+    minTier: "tier_1",
     category: "Inventory",
     description: "Multi-vertical product variants, 2D matrix & Legal Metrology labels",
   },
@@ -197,7 +200,7 @@ export const FEATURE_META: Record<
   },
   auto_stock_and_alerts: {
     label: "Auto Stock Minus & Alerts",
-    minTier: "tier_2",
+    minTier: "tier_1",
     category: "Inventory",
     description: "Atomic stock deduction, low-stock & broken-size alerts",
   },
@@ -214,7 +217,7 @@ export const FEATURE_META: Record<
     description: "Suppliers, material/goods purchases, dues & production batches",
   },
   ai_bill_scanner: {
-    label: "Free AI Physical Bill Scanner",
+    label: "AI-Assisted Bill Scanner",
     minTier: "tier_3",
     category: "Operations",
     description: "Smart prompt + 1-click ChatGPT/Gemini/AI Studio/DeepSeek + editable stock preview (Tier 3+, Super Admin unlockable on Tier 1)",
@@ -245,7 +248,7 @@ export const FEATURE_META: Record<
   },
   pdf_catalogue_export: {
     label: "1-Click PDF Catalogue Export",
-    minTier: "tier_4",
+    minTier: "tier_3",
     category: "Storefront",
     description: "WhatsApp-ready PDF brochure with configurable price display",
   },
@@ -334,15 +337,15 @@ export const TIER_META: Record<
     priceInr: 150000,
     maxUsers: 10,
     maxBranches: 5,
-    summary: "Everything in Tier 2 plus Free AI Physical Bill Scanner, Bill Photo Archive, Edit Old Bills & 15-Day Trash Bin, automated daily cloud backups, suppliers, transfers & profit analytics.",
+    summary: "Everything in Tier 2 plus AI-Assisted Bill Scanner, Bill Photo Archive, Edit Old Bills & 15-Day Trash Bin, automatic cloud backups, suppliers, transfers, profit analytics & 1-click PDF catalogue.",
   },
   tier_4: {
-    name: "Tier 4 — Complete + Website & PDF",
+    name: "Tier 4 — Complete + Online Store",
     marketPriceInr: 385000,
     priceInr: 190000,
     maxUsers: 15,
     maxBranches: 10,
-    summary: "Everything in Tier 3 plus live R2 photo showcase storefront, bulk WhatsApp inquiry cart & 1-click PDF catalogue.",
+    summary: "Everything in Tier 3 plus your live online store with photo showcase, bulk WhatsApp inquiry cart & enquiries inbox.",
   },
 };
 

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getBranchScope } from "@/lib/auth/active-branch";
 import { assertAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import {
@@ -366,13 +367,15 @@ export async function recordPartyMoneyTransactionAction(input: {
 
   const voucherNo = input.voucherNo?.trim() || (isAdd ? "BILL" : "R1");
 
+  const drawerBranchId = (await getBranchScope(ctx)).ordered[0]?.id ?? null;
+
   await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
       await client.query(
         `INSERT INTO public.party_ledger_entries
-           (tenant_id, party_type, party_id, source_type, source_id, entry_date, voucher_no, particulars, debit, credit, extra_fields, items_json, created_by, updated_by)
-         VALUES ($1, $2, $3, 'manual', NULL, now(), $4, $5, $6, $7, '{}'::jsonb, '[]'::jsonb, $8, $8)`,
+           (tenant_id, party_type, party_id, source_type, source_id, entry_date, voucher_no, particulars, debit, credit, extra_fields, items_json, created_by, updated_by, pay_mode, branch_id)
+         VALUES ($1, $2, $3, 'manual', NULL, now(), $4, $5, $6, $7, '{}'::jsonb, '[]'::jsonb, $8, $8, $9, $10)`,
         [
           ctx.tenant.id,
           input.partyType,
@@ -382,6 +385,9 @@ export async function recordPartyMoneyTransactionAction(input: {
           debit,
           credit,
           ctx.user.id,
+          // Money that moved (not a new charge) counts in that shop's day-end cash.
+          isAdd ? null : input.mode,
+          isAdd ? null : drawerBranchId,
         ]
       );
 

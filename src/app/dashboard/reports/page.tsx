@@ -4,6 +4,7 @@ import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { ReportsAndDayEndClient } from "./_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export default async function ReportsPage() {
     async (client) => {
       const [expenses, closes] = await Promise.all([
         client.query<{ id: string; category: string; amount: string; mode: string; expense_date: string; note: string | null }>(
-          "SELECT id, category, amount::text, mode, expense_date::text, note FROM public.expenses WHERE tenant_id = $1 ORDER BY expense_date DESC, created_at DESC LIMIT 50",
+          "SELECT id, category, amount::text, mode, expense_date::text, note FROM public.expenses WHERE tenant_id = $1 ORDER BY expense_date DESC, created_at DESC LIMIT " + historyLimit(50),
           [ctx.tenant!.id]
         ),
         client.query<{
@@ -33,7 +34,7 @@ export default async function ReportsPage() {
           upi_total: string;
           card_total: string;
         }>(
-          "SELECT id, close_date::text, expected_cash::text, counted_cash::text, variance_cash::text, upi_total::text, card_total::text FROM public.day_closes WHERE tenant_id = $1 ORDER BY close_date DESC LIMIT 30",
+          "SELECT id, close_date::text, expected_cash::text, counted_cash::text, variance_cash::text, upi_total::text, card_total::text FROM public.day_closes WHERE tenant_id = $1 ORDER BY close_date DESC LIMIT " + historyLimit(30),
           [ctx.tenant!.id]
         ),
       ]);

@@ -27,11 +27,20 @@ function isWorkersRuntime(): boolean {
   );
 }
 
+/** On Cloudflare the live (Neon) database uses Neon's driver; a database on this PC uses plain pg. */
+function usesNeonDriver(): boolean {
+  return isWorkersRuntime() && !isLocalDatabase(env.DATABASE_URL);
+}
+
+function isLocalDatabase(url: string | undefined): boolean {
+  return Boolean(url && (url.includes("localhost") || url.includes("127.0.0.1")));
+}
+
 function createPool(max = 10): Pool {
   if (!env.DATABASE_URL) {
     throw new Error("DATABASE_URL is not configured.");
   }
-  if (isWorkersRuntime()) {
+  if (usesNeonDriver()) {
     // Use Neon's WebSocket serverless driver on Cloudflare Workers so TLS runs natively
     // in Cloudflare's network stack instead of burning JS CPU on pure-JS pg TCP+TLS handshakes.
     return new NeonPool({
@@ -146,7 +155,7 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
   if (await shouldUseMockDb()) {
     return mockQuery<T>(sql, params);
   }
-  if (isWorkersRuntime()) {
+  if (usesNeonDriver()) {
     if (!env.DATABASE_URL) {
       throw new Error("DATABASE_URL is not configured.");
     }
@@ -154,6 +163,14 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
     const httpSql = neon(env.DATABASE_URL, { fullResults: true });
     const res = await httpSql.query(sql, params ?? []);
     return res as unknown as QueryResult<T>;
+  }
+  if (isWorkersRuntime()) {
+    const pool = createPool(1);
+    try {
+      return await pool.query<T>(sql, params);
+    } finally {
+      await pool.end().catch(() => undefined);
+    }
   }
   return getPool().query<T>(sql, params);
 }

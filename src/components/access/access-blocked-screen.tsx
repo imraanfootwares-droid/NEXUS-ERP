@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CloudOff, LogOut, Mail, Phone, RefreshCw, ShieldCheck } from "lucide-react";
 import { fetchAccessStatus, writeCachedBlock } from "@/lib/offline/access-block";
+import { canReachServer } from "@/lib/offline/connectivity";
 import { listOutboxEntries } from "@/lib/offline/sync-engine";
 import type { AccessBlock } from "@/types/database";
 
@@ -31,7 +32,7 @@ export function AccessBlockedScreen({
 
   const check = useCallback(
     async (manual: boolean) => {
-      if (!navigator.onLine) {
+      if (!canReachServer()) {
         if (manual) setNote("You are offline. Connect to the internet to check again.");
         return;
       }
@@ -60,7 +61,7 @@ export function AccessBlockedScreen({
       .catch(() => undefined);
 
     const syncOnline = () => {
-      setOffline(!navigator.onLine);
+      setOffline(!canReachServer());
       void check(false);
     };
     // A blocked screen left open must not keep the free database awake.

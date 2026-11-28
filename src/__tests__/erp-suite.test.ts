@@ -173,9 +173,9 @@ describe("Nexus ERP — Full Application Suite", () => {
       // Owner can open Suppliers, save purchase bills, and auto-create scanned products
       expect(canAccess(ownerCtx, "suppliers.manage", { isMutation: true }).allowed).toBe(true);
       expect(canAccess(ownerCtx, "stock.manage", { isMutation: true }).allowed).toBe(true);
-      // Production batches & full Stock View remain locked to their own features
+      // Production batches & Customer CRM remain locked to their own features
       expect(canAccess(ownerCtx, "production.record").reason).toBe("FEATURE_DISABLED");
-      expect(canAccess(ownerCtx, "stock.view").reason).toBe("FEATURE_DISABLED");
+      expect(canAccess(ownerCtx, "customers.view").reason).toBe("FEATURE_DISABLED");
 
       // Worker role still cannot bypass permissions even when ai_bill_scanner is enabled
       const workerCtx = makeCtx({
@@ -216,6 +216,7 @@ describe("Nexus ERP — Full Application Suite", () => {
 
       expect(body.plans).toHaveLength(Object.keys(TIER_META).length);
       expect(body.features).toHaveLength(25);
+      expect(JSON.stringify(body)).not.toMatch(/priceInr|₹/i);
 
       const byKey = new Map(body.features.map((f) => [f.key, f]));
       expect(byKey.get("category_size_presets")?.tiers.tier_1).toBe(true);
@@ -237,7 +238,9 @@ describe("Nexus ERP — Full Application Suite", () => {
     it("keeps public/landing.html fallback JSON & copy synced with all 25 modules", () => {
       const html = fs.readFileSync(path.join(process.cwd(), "public", "landing.html"), "utf8");
       expect(html).toContain("All 25 Modules");
-      expect(html).toContain("Free AI Physical Bill Scanner");
+      expect(html).toContain("AI-Assisted Bill Scanner");
+      // Public pages show features only, never prices.
+      expect(html).not.toMatch(/priceInr|Standard Price|Launch Offer/);
       expect(html).toContain("Visual Block Product Builder");
       expect(html).toContain("category_size_presets");
       expect(html).toContain("visual_product_builder");

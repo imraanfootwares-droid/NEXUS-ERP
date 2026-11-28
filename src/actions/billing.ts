@@ -5,10 +5,13 @@ import { canAccess, assertAccess } from "@/lib/auth/access";
 import { linkWalkInCustomer } from "@/lib/billing/walk-in-customer";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { deleteInvoiceAction, updateFinalizedInvoiceAction } from "@/actions/bill-revisions";
+import { billErrorMessage, calculateReplacement } from "@/lib/billing/bill-math";
 import { loadInvoiceRenderProps } from "@/lib/billing/invoice-render-props";
 import { recordBillRevision } from "@/lib/billing/revisions";
 import { moveItemToTrash } from "@/lib/trash/service";
-import type { BillTemplateConfig, CustomerRow, PaymentMode } from "@/types/database";
+import type { BillTemplateConfig, CustomerRow, InvoiceType, PaymentMode, SupplyType, TaxMode } from "@/types/database";
+import type { PoolClient } from "pg";
 
 export async function createOrFinalizeInvoiceAction(payload: Record<string, unknown>) {
   const ctx = await getServerSessionContext();
@@ -69,6 +72,68 @@ export async function createOrFinalizeInvoiceAction(payload: Record<string, unkn
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard");
   return invoiceId;
+}
+
+/**
+ * Production builds hide the text of anything a server action throws, so the
+ * screens call these wrappers and get the reason back as a normal answer.
+ */
+type BillResult<T = unknown> = ({ ok: true } & T) | { ok: false; error: string };
+
+async function answer<T extends object>(
+  work: () => Promise<T>,
+  items: Array<Record<string, unknown>> = []
+): Promise<BillResult<T>> {
+  try {
+    return { ok: true, ...(await work()) };
+  } catch (err) {
+    // Redirects and not-found are Next.js control flow, not billing errors.
+    if (String((err as { digest?: unknown })?.digest ?? "").startsWith("NEXT_")) throw err;
+    console.error("[billing]", err);
+    return { ok: false, error: billErrorMessage(err, items) };
+  }
+}
+
+export async function saveBillAction(payload: Record<string, unknown>, editInvoiceId?: string | null) {
+  const items = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : [];
+  return answer(
+    async () => ({
+      id: editInvoiceId
+        ? await updateFinalizedInvoiceAction(editInvoiceId, payload)
+        : await createOrFinalizeInvoiceAction(payload),
+    }),
+    items
+  );
+}
+
+export async function cancelBillAction(invoiceId: string, reason: string) {
+  return answer(async () => {
+    await cancelInvoiceAction(invoiceId, reason);
+    return {};
+  });
+}
+
+export async function deleteBillAction(invoiceId: string) {
+  return answer(async () => {
+    await deleteInvoiceAction(invoiceId);
+    return {};
+  });
+}
+
+export async function returnBillAction(payload: Record<string, unknown>) {
+  return answer(() => processReturnOrExchangeAction(payload));
+}
+
+export async function receiveBillPaymentAction(payload: {
+  customerId: string | null;
+  invoiceId: string;
+  amount: number;
+  mode: PaymentMode;
+}) {
+  return answer(async () => {
+    await collectCustomerDueAction(payload);
+    return {};
+  });
 }
 
 export async function cancelInvoiceAction(invoiceId: string, reason: string) {
@@ -222,21 +287,217 @@ export async function processReturnOrExchangeAction(payload: Record<string, unkn
   const ctx = await getServerSessionContext();
   assertAccess(ctx, "billing.process_return", { isMutation: true });
 
-  const cnId = await withTenantTx(
+  const result = await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
+      const exchangeRep = payload.exchange_replacement as
+        | {
+            variant_id: string;
+            qty: number;
+            payment_mode?: PaymentMode;
+            settlement_mode?: "refund" | "credit_balance";
+          }
+        | undefined
+        | null;
+
+      // Clean exchange flow:
+      // 1) Issue Return Credit Note (restocks returned item & reverses its revenue + COGS -> zero fake profit/loss)
+      // 2) Atomically create a linked Replacement Sale Invoice (deducts replacement stock & records exact extra pay or refund)
+      if (exchangeRep && exchangeRep.variant_id && Number(exchangeRep.qty) > 0) {
+        const parentId = String(payload.parent_invoice_id || "");
+        const parentRes = await client.query<{
+          id: string;
+          invoice_number: string;
+          invoice_type: InvoiceType;
+          branch_id: string;
+          customer_id: string | null;
+          customer_snapshot: Record<string, unknown> | null;
+          tax_mode: TaxMode;
+          supply_type: SupplyType;
+          customer_type: string | null;
+        }>(
+          `SELECT i.id, i.invoice_number, i.invoice_type, i.branch_id, i.customer_id, i.customer_snapshot,
+                  i.tax_mode, i.supply_type, c.customer_type
+           FROM public.invoices i
+           LEFT JOIN public.customers c ON c.id = i.customer_id
+           WHERE i.id = $1 AND i.tenant_id = $2`,
+          [parentId, ctx.tenant.id]
+        );
+        const parent = parentRes.rows[0];
+        if (!parent) throw new Error("Original invoice not found.");
+
+        const [repVar] = await loadReplacementOptions(client, ctx.tenant.id, exchangeRep.variant_id);
+        if (!repVar) throw new Error("Selected replacement variant not found.");
+
+        const exQty = Math.max(1, Number(exchangeRep.qty));
+        const replacement = calculateReplacement({
+          invoiceType: parent.invoice_type,
+          taxMode: parent.tax_mode,
+          supplyType: parent.supply_type,
+          qty: exQty,
+          variant: repVar,
+          wholesaleCustomer: parent.customer_type === "wholesale",
+        });
+        const exRounded = replacement.grand_total;
+
+        const returnTotal = Number(payload.grand_total || 0);
+        const netDiff = Number((exRounded - returnTotal).toFixed(2));
+        const payMode: PaymentMode = exchangeRep.payment_mode || "cash";
+        const refundToCredit =
+          netDiff < 0 && exchangeRep.settlement_mode === "credit_balance" && Boolean(parent.customer_id);
+        const refundCash = netDiff < 0 && !refundToCredit ? Math.abs(netDiff) : 0;
+        const creditBal = netDiff < 0 && refundToCredit ? Math.abs(netDiff) : 0;
+
+        const settlementLabel =
+          netDiff > 0
+            ? `Customer paid extra ₹${netDiff.toLocaleString("en-IN")} (${payMode.toUpperCase()})`
+            : netDiff < 0
+            ? refundToCredit
+              ? `Credited ₹${Math.abs(netDiff).toLocaleString("en-IN")} to customer balance`
+              : `Shop refunded ₹${Math.abs(netDiff).toLocaleString("en-IN")} (${payMode.toUpperCase()})`
+            : "Even exchange (₹0 difference)";
+
+        // 1. Issue Credit Note (restocks returned item only; replacement deducted by replacement invoice below)
+        const cnPayload = {
+          ...payload,
+          is_exchange: true,
+          exchange_items: [],
+          refund_paid: refundCash,
+          refund_mode: payload.refund_mode ?? "cash",
+          credit_to_balance: creditBal,
+          notes: `${String(payload.notes || "Exchange")} • ${settlementLabel}`,
+          created_by: ctx.user.id,
+        };
+        const cnRes = await client.query<{ id: string }>(
+          "SELECT public.process_return_atomic($1, $2::jsonb) AS id",
+          [ctx.tenant.id, JSON.stringify(cnPayload)]
+        );
+        const cnId = cnRes.rows[0].id;
+
+        // 2. Issue linked Replacement Sale Invoice (deducts replacement item stock & captures exact revenue/COGS)
+        const repInvoicePayload = {
+          branch_id: parent.branch_id,
+          invoice_type: parent.invoice_type === "estimate_bill_of_supply" ? "estimate_bill_of_supply" : "sale",
+          status: "paid",
+          customer_id: parent.customer_id,
+          customer_snapshot: parent.customer_snapshot ?? { name: "Walk-In Customer" },
+          tax_mode: parent.invoice_type === "estimate_bill_of_supply" ? "none" : parent.tax_mode,
+          supply_type: parent.supply_type,
+          subtotal: replacement.subtotal,
+          discount_amount: 0,
+          taxable_amount: replacement.taxable_amount,
+          cgst_amount: replacement.cgst_amount,
+          sgst_amount: replacement.sgst_amount,
+          igst_amount: replacement.igst_amount,
+          round_off: replacement.round_off,
+          grand_total: exRounded,
+          paid_amount: exRounded,
+          due_amount: 0,
+          notes: `Exchange replacement for ${parent.invoice_number || "bill"} • Return credit ₹${returnTotal.toLocaleString("en-IN")} • ${settlementLabel}`,
+          items: replacement.items.map((item) => ({
+            ...item,
+            variant_attributes: repVar.attributes ?? {},
+          })),
+          payments: netDiff > 0 ? [{ mode: payMode, amount: netDiff, reference_no: `EXCH-${parent.invoice_number || ""}` }] : [],
+          created_by: ctx.user.id,
+        };
+
+        const exInvRes = await client.query<{ id: string }>(
+          "SELECT public.create_invoice_atomic($1, $2::jsonb) AS id",
+          [ctx.tenant.id, JSON.stringify(repInvoicePayload)]
+        );
+        const exchangeInvoiceId = exInvRes.rows[0].id;
+
+        return { creditNoteId: cnId, exchangeInvoiceId, netDifference: netDiff, settlementLabel };
+      }
+
+      // Pure return (no exchange)
+      const dueOnBill = async () => {
+        const row = await client.query<{ due_amount: string }>(
+          "SELECT due_amount::text FROM public.invoices WHERE id = $1 AND tenant_id = $2",
+          [String(payload.parent_invoice_id || ""), ctx.tenant.id]
+        );
+        return Number(row.rows[0]?.due_amount ?? 0);
+      };
+      const dueBefore = await dueOnBill();
       const res = await client.query<{ id: string }>(
         "SELECT public.process_return_atomic($1, $2::jsonb) AS id",
-        [ctx.tenant.id, JSON.stringify({ ...payload, created_by: ctx.user.id })]
+        [ctx.tenant.id, JSON.stringify({ ...payload, is_exchange: false, created_by: ctx.user.id })]
       );
-      return res.rows[0].id;
+      const setOff = Number((dueBefore - (await dueOnBill())).toFixed(2));
+      return {
+        creditNoteId: res.rows[0].id,
+        exchangeInvoiceId: null,
+        netDifference: -Number(payload.grand_total || 0),
+        settlementLabel:
+          setOff > 0
+            ? `Credit note issued. ₹${setOff.toLocaleString("en-IN")} taken off what the customer owes.`
+            : "Credit note issued & stock restocked",
+      };
     }
   );
 
   revalidatePath("/dashboard/billing");
   revalidatePath("/dashboard/stock");
+  revalidatePath("/dashboard/valuation");
+  revalidatePath("/dashboard/customers");
   revalidatePath("/dashboard");
-  return cnId;
+  return result;
+}
+
+/** Products that can replace a returned one, with everything needed to price them. */
+async function loadReplacementOptions(client: PoolClient, tenantId: string, variantId?: string) {
+  const res = await client.query<{
+    variant_id: string;
+    sku: string;
+    product_name: string;
+    hsn_code: string | null;
+    attributes: Record<string, string> | null;
+    selling_price: string;
+    wholesale_price: string;
+    gst_rate: string;
+    rate_rule_type: "flat" | "price_threshold" | null;
+    threshold_amount: string | null;
+    rate_below_threshold: string | null;
+    rate_above_threshold: string | null;
+    default_gst_rate: string | null;
+  }>(
+    `SELECT pv.id AS variant_id, pv.sku, p.name AS product_name, p.hsn_code, pv.attributes,
+            pv.selling_price::text, pv.wholesale_price::text, p.gst_rate::text,
+            h.rate_rule_type, h.threshold_amount::text, h.rate_below_threshold::text,
+            h.rate_above_threshold::text, h.default_gst_rate::text
+     FROM public.product_variants pv
+     JOIN public.products p ON p.id = pv.product_id
+     LEFT JOIN LATERAL (
+       SELECT * FROM public.hsn_codes
+       WHERE code = p.hsn_code AND (tenant_id = $1 OR tenant_id IS NULL)
+       ORDER BY tenant_id NULLS LAST LIMIT 1
+     ) h ON true
+     WHERE pv.tenant_id = $1 AND pv.is_active = true AND ($2::uuid IS NULL OR pv.id = $2::uuid)
+     ORDER BY p.name, pv.sku
+     LIMIT 100000`,
+    [tenantId, variantId ?? null]
+  );
+  return res.rows.map((r) => ({
+    variant_id: r.variant_id,
+    id: r.variant_id,
+    sku: r.sku,
+    product_name: r.product_name,
+    hsn_code: r.hsn_code,
+    attributes: r.attributes ?? {},
+    selling_price: Number(r.selling_price || 0),
+    wholesale_price: Number(r.wholesale_price || 0),
+    gst_rate: Number(r.gst_rate || 0),
+    hsn_rule: r.rate_rule_type
+      ? {
+          rate_rule_type: r.rate_rule_type,
+          threshold_amount: r.threshold_amount === null ? null : Number(r.threshold_amount),
+          rate_below_threshold: r.rate_below_threshold === null ? null : Number(r.rate_below_threshold),
+          rate_above_threshold: r.rate_above_threshold === null ? null : Number(r.rate_above_threshold),
+          default_gst_rate: Number(r.default_gst_rate ?? 0),
+        }
+      : null,
+  }));
 }
 
 export async function getInvoiceItemsForReturnAction(invoiceId: string) {
@@ -246,9 +507,28 @@ export async function getInvoiceItemsForReturnAction(invoiceId: string) {
   return withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
-      const [invRes, itemsRes, variantsRes] = await Promise.all([
-        client.query<{ id: string; invoice_number: string; customer_id: string | null; supply_type: string; branch_id: string }>(
-          "SELECT id, invoice_number, customer_id, supply_type, branch_id FROM public.invoices WHERE id = $1 AND tenant_id = $2",
+      const [invRes, itemsRes, returnedRes, exchangeOptions] = await Promise.all([
+        client.query<{
+          id: string;
+          invoice_number: string;
+          invoice_type: InvoiceType;
+          customer_id: string | null;
+          customer_type: string | null;
+          tax_mode: TaxMode;
+          supply_type: SupplyType;
+          branch_id: string;
+          due_amount: string;
+          grand_total: string;
+          returned_total: string;
+        }>(
+          `SELECT i.id, i.invoice_number, i.invoice_type, i.customer_id, c.customer_type, i.tax_mode,
+                  i.supply_type, i.branch_id, i.due_amount::text, i.grand_total::text,
+                  (SELECT COALESCE(SUM(r.grand_total), 0) FROM public.invoices r
+                    WHERE r.parent_invoice_id = i.id AND r.tenant_id = i.tenant_id
+                      AND r.invoice_type = 'return_credit_note' AND r.status <> 'cancelled')::text AS returned_total
+           FROM public.invoices i
+           LEFT JOIN public.customers c ON c.id = i.customer_id
+           WHERE i.id = $1 AND i.tenant_id = $2`,
           [invoiceId, ctx.tenant.id]
         ),
         client.query<{
@@ -266,29 +546,44 @@ export async function getInvoiceItemsForReturnAction(invoiceId: string) {
           igst: string;
           line_total: string;
         }>(
-          "SELECT id, variant_id, product_name, sku, hsn_code, qty::text, unit_price::text, taxable_value::text, gst_rate::text, cgst::text, sgst::text, igst::text, line_total::text FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2",
+          "SELECT id, variant_id, product_name, sku, hsn_code, qty::text, unit_price::text, taxable_value::text, gst_rate::text, cgst::text, sgst::text, igst::text, line_total::text FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY line_no NULLS LAST, id",
           [invoiceId, ctx.tenant.id]
         ),
-        client.query<{ id: string; sku: string; product_name: string; attributes: Record<string, string>; selling_price: string }>(
-          `SELECT pv.id, pv.sku, p.name AS product_name, pv.attributes, pv.selling_price::text
-           FROM public.product_variants pv
-           JOIN public.products p ON p.id = pv.product_id
-           WHERE pv.tenant_id = $1 AND pv.is_active = true
-           ORDER BY p.name, pv.sku LIMIT 200`,
-          [ctx.tenant.id]
+        client.query<{ variant_id: string | null; product_name: string; ret_qty: string }>(
+          `SELECT ii.variant_id, ii.product_name, COALESCE(SUM(ii.qty), 0)::text AS ret_qty
+           FROM public.invoice_items ii
+           JOIN public.invoices i ON i.id = ii.invoice_id
+           WHERE i.parent_invoice_id = $1 AND i.invoice_type = 'return_credit_note'
+             AND i.status <> 'cancelled' AND i.tenant_id = $2
+           GROUP BY ii.variant_id, ii.product_name`,
+          [invoiceId, ctx.tenant.id]
         ),
+        loadReplacementOptions(client, ctx.tenant.id),
       ]);
+      // Typed-in items have no product, so what was already returned is matched by name.
+      const keyOf = (variantId: string | null, name: string) => variantId ?? `name:${name}`;
+      const returned = new Map<string, number>();
+      for (const r of returnedRes.rows) {
+        const key = keyOf(r.variant_id, r.product_name);
+        returned.set(key, (returned.get(key) ?? 0) + Number(r.ret_qty || 0));
+      }
       return {
         invoice: invRes.rows[0] ?? null,
-        items: itemsRes.rows,
-        exchangeOptions: variantsRes.rows,
+        items: itemsRes.rows.map((it) => {
+          // When one product sits on two lines, earlier returns are used up line by line.
+          const key = keyOf(it.variant_id, it.product_name);
+          const used = Math.min(Number(it.qty), returned.get(key) ?? 0);
+          returned.set(key, (returned.get(key) ?? 0) - used);
+          return { ...it, already_returned: used };
+        }),
+        exchangeOptions,
       };
     }
   );
 }
 
 export async function collectCustomerDueAction(payload: {
-  customerId: string;
+  customerId: string | null;
   invoiceId?: string | null;
   amount: number;
   mode: PaymentMode;
@@ -441,11 +736,28 @@ export async function closeDayCashAction(input: {
         [ctx.tenant.id, input.branchId, input.closeDate]
       );
 
+      // Refunds handed back for returns, and money received or paid on account.
+      const moveRes = await client.query<{ refunds: string; received: string; paid_out: string }>(
+        `SELECT
+           (SELECT COALESCE(SUM(paid_amount), 0) FROM public.invoices
+             WHERE tenant_id = $1 AND branch_id = $2 AND invoice_type = 'return_credit_note'
+               AND status <> 'cancelled' AND COALESCE(refund_mode, 'cash') = 'cash'
+               AND (created_at AT TIME ZONE 'Asia/Kolkata')::date = $3::date)::text AS refunds,
+           (SELECT COALESCE(SUM(credit), 0) FROM public.party_ledger_entries
+             WHERE tenant_id = $1 AND branch_id = $2 AND party_type = 'customer' AND pay_mode = 'cash'
+               AND (entry_date AT TIME ZONE 'Asia/Kolkata')::date = $3::date)::text AS received,
+           (SELECT COALESCE(SUM(credit), 0) FROM public.party_ledger_entries
+             WHERE tenant_id = $1 AND branch_id = $2 AND party_type = 'supplier' AND pay_mode = 'cash'
+               AND (entry_date AT TIME ZONE 'Asia/Kolkata')::date = $3::date)::text AS paid_out`,
+        [ctx.tenant.id, input.branchId, input.closeDate]
+      );
+
       const map = Object.fromEntries(payRes.rows.map((r) => [r.mode, Number(r.total)]));
-      const cashIn = map.cash ?? 0;
+      const cashIn = (map.cash ?? 0) + Number(moveRes.rows[0]?.received ?? 0);
       const expCash = Number(expRes.rows[0]?.total ?? 0);
-      const expectedCash = Math.max(0, cashIn - expCash);
-      const variance = input.countedCash - expectedCash;
+      const cashOut = expCash + Number(moveRes.rows[0]?.refunds ?? 0) + Number(moveRes.rows[0]?.paid_out ?? 0);
+      const expectedCash = Number((cashIn - cashOut).toFixed(2));
+      const variance = Number((input.countedCash - expectedCash).toFixed(2));
 
       await client.query(
         `INSERT INTO public.day_closes
@@ -473,15 +785,28 @@ export async function closeDayCashAction(input: {
 
 /** Data for the bill Preview popup on the Billing & Ledger page (same design as Print). */
 export async function getInvoicePreviewAction(invoiceId: string) {
-  const ctx = await getServerSessionContext();
-  assertAccess(ctx, "billing.view");
-  const tenant = ctx.tenant;
-  const props = await withTenantTx(
-    { tenantId: tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
-    (client) => loadInvoiceRenderProps(client, tenant, invoiceId)
-  );
-  if (!props) return { ok: false as const, error: "This bill was not found. It may have been deleted." };
-  return { ok: true as const, ...props };
+  // Reasons are returned, not thrown: the app hides thrown errors from the screen.
+  try {
+    const ctx = await getServerSessionContext();
+    if (!ctx) return { ok: false as const, error: "Your sign-in has ended. Reload the page and sign in again." };
+    assertAccess(ctx, "billing.view");
+    const tenant = ctx.tenant;
+    const props = await withTenantTx(
+      { tenantId: tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+      (client) => loadInvoiceRenderProps(client, tenant, invoiceId)
+    );
+    if (!props) return { ok: false as const, error: "This bill was not found. It may have been deleted." };
+    return { ok: true as const, ...props };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : "";
+    console.error("Bill preview failed:", err);
+    return {
+      ok: false as const,
+      error: reason.startsWith("ACCESS_DENIED")
+        ? "You do not have permission to view this bill."
+        : "The bill could not be loaded from the database. Please press Try again.",
+    };
+  }
 }
 
 /** Fast server-side customer search for the Right Customer Sidebar (scales to 1,000+ customers). */

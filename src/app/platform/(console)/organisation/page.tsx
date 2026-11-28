@@ -5,7 +5,12 @@ import { OrganisationVisualEditorClient } from "./_client";
 
 export const dynamic = "force-dynamic";
 
-export default async function PlatformOrganisationPage() {
+export default async function PlatformOrganisationPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tenant?: string }>;
+}) {
+  const only = (await searchParams).tenant;
   const data = await withPlatformTx(async (client) => {
     const [tenantsRes, branchesRes, profilesRes, pbRes, resetsRes, auditsRes] = await Promise.all([
       client.query<TenantRow>("SELECT * FROM public.tenants ORDER BY created_at DESC"),
@@ -58,9 +63,12 @@ export default async function PlatformOrganisationPage() {
     };
   });
 
+  // Opened from a customer's page: show only that business.
+  const picked = data.tenants.filter((t) => t.id === only);
+
   return (
     <OrganisationVisualEditorClient
-      tenants={data.tenants}
+      tenants={picked.length > 0 ? picked : data.tenants}
       branches={data.branches}
       profiles={data.profiles}
       profileBranches={data.profileBranches}

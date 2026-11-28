@@ -17,6 +17,15 @@ export interface InvoiceRenderProps {
   data: InvoicePreviewData;
 }
 
+/** The lines of a bill, each with the unit its product is sold in. */
+export const ITEMS_WITH_UNIT_SQL = `
+  SELECT ii.*, pr.uom AS unit
+  FROM public.invoice_items ii
+  LEFT JOIN public.product_variants v ON v.id = ii.variant_id AND v.tenant_id = ii.tenant_id
+  LEFT JOIN public.products pr ON pr.id = v.product_id AND pr.tenant_id = ii.tenant_id
+  WHERE ii.invoice_id = $1 AND ii.tenant_id = $2
+  ORDER BY ii.line_no NULLS LAST, ii.id`;
+
 /** Loads everything the bill design needs. Shared by the Print page and the Preview popup. */
 export async function loadInvoiceRenderProps(
   client: PoolClient,
@@ -26,14 +35,16 @@ export async function loadInvoiceRenderProps(
   const [invRes, itemsRes, tplRes] = await Promise.all([
     client.query(
       `SELECT i.*, b.name AS branch_name, b.address AS branch_address, b.phone AS branch_phone, b.gstin AS branch_gstin,
+              b.state_code AS branch_state, o.invoice_number AS against_number, o.created_at AS against_date,
               p.full_name AS creator_name, COALESCE(p.username, p.email) AS creator_login
        FROM public.invoices i
        JOIN public.branches b ON b.id = i.branch_id
        LEFT JOIN public.profiles p ON p.id = i.created_by
+       LEFT JOIN public.invoices o ON o.id = i.parent_invoice_id AND o.tenant_id = i.tenant_id
        WHERE i.id = $1 AND i.tenant_id = $2`,
       [invoiceId, tenant.id]
     ),
-    client.query("SELECT * FROM public.invoice_items WHERE invoice_id = $1 AND tenant_id = $2", [invoiceId, tenant.id]),
+    client.query(ITEMS_WITH_UNIT_SQL, [invoiceId, tenant.id]),
     client.query<BillTemplateRow>(
       "SELECT * FROM public.bill_templates WHERE tenant_id = $1 ORDER BY is_default DESC, created_at ASC",
       [tenant.id]
@@ -84,7 +95,7 @@ export async function loadInvoiceRenderProps(
           (tenant.brand_config?.logo_key ? getPublicAssetUrl(tenant.brand_config.logo_key) : null),
       }),
       builtBy: inv.creator_name
-        ? `${inv.creator_name}${inv.creator_login ? ` (@${inv.creator_login})` : ""}`
+        ? `${inv.creator_name}${inv.creator_login ? ` (${inv.creator_login.includes("@") ? "" : "@"}${inv.creator_login})` : ""}`
         : null,
       invoiceNumber: inv.invoice_number || "DRAFT",
       invoiceType: inv.invoice_type,
@@ -125,6 +136,12 @@ export async function loadInvoiceRenderProps(
       grandTotal: Number(inv.grand_total),
       paidAmount: Number(inv.paid_amount),
       dueAmount: Number(inv.due_amount),
+      creditRedeemed: Number(inv.credit_redeemed ?? 0),
+      status: inv.status,
+      supplierStateCode: inv.branch_state,
+      againstInvoice: inv.against_number
+        ? `${inv.against_number} dated ${new Date(inv.against_date).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}`
+        : null,
       items: itemsRes.rows.map((it) => ({
         product_name: it.product_name,
         sku: it.sku,
@@ -133,6 +150,10 @@ export async function loadInvoiceRenderProps(
         unit_price: Number(it.unit_price),
         taxable_value: Number(it.taxable_value),
         gst_rate: Number(it.gst_rate),
+        cgst: Number(it.cgst),
+        sgst: Number(it.sgst),
+        igst: Number(it.igst),
+        unit: it.unit,
         line_total: Number(it.line_total),
       })),
     },

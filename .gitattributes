@@ -1,0 +1,2 @@
+# Database change files keep the same line breaks on every computer.
+db/migrations/*.sql text eol=lf

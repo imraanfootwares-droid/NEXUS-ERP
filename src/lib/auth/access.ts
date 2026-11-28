@@ -161,7 +161,9 @@ export interface AccessCheckResult {
   reason?:
     | "UNAUTHENTICATED"
     | "TENANT_SUSPENDED"
+    | "KYC_PENDING"
     | "ACCESS_BLOCKED"
+    | "WINDOWS_APP_ONLY"
     | "IMPERSONATION_READ_ONLY"
     | "FEATURE_DISABLED"
     | "PERMISSION_DENIED"
@@ -183,6 +185,15 @@ export function canAccess(
   // Suspended tenant blocks access (unless active platform impersonation)
   if (ctx.tenant.status === "suspended" && !ctx.impersonation) {
     return { allowed: false, reason: "TENANT_SUSPENDED" };
+  }
+
+  // Self-signup workspaces must pass Super Admin KYC approval before accessing ERP features
+  if (ctx.tenant.kyc_status && ctx.tenant.kyc_status !== "approved" && !ctx.impersonation) {
+    return { allowed: false, reason: "KYC_PENDING" };
+  }
+
+  if (ctx.wrongApp && !ctx.impersonation) {
+    return { allowed: false, reason: "WINDOWS_APP_ONLY" };
   }
 
   if (ctx.accessBlock && !ctx.impersonation) {

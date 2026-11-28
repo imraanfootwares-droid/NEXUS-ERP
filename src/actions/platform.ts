@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "crypto";
 import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -10,6 +11,9 @@ import {
   hashPassword,
   signImpersonationToken,
 } from "@/lib/auth/crypto";
+import { signPasswordOverridePayload, type PasswordOverridePayload } from "@/lib/licensing/crypto";
+import { readSigningPrivateKey } from "@/lib/platform/license-signing";
+import { savePlatformSupportConfig, type PlatformSupportConfig } from "@/lib/platform/support-config";
 import { getServerSessionContext } from "@/lib/auth/session";
 import {
   getDependentFeatures,
@@ -44,12 +48,18 @@ export async function provisionTenantAction(input: {
   tier: TierKey;
   ownerName: string;
   ownerEmail: string;
-  ownerUsername: string;
+  /** Optional: people can always sign in with their email. */
+  ownerUsername?: string;
+  ownerPhone?: string | null;
   ownerPassword?: string;
   maxUsers?: number;
   maxBranches?: number;
   maxStorageMb?: number;
   amcRenewalDate?: string;
+  yearlyRenewalPrice?: number | null;
+  renewalNotes?: string | null;
+  desktopMachineCode?: string | null;
+  appChannel?: "web" | "desktop";
   branches: Array<{ name: string; code: string; type: "factory" | "retail" | "warehouse"; gstin?: string; stateCode: string }>;
 }) {
   const ctx = await requirePlatformAdmin();
@@ -61,11 +71,20 @@ export async function provisionTenantAction(input: {
   if (tempPassword.length < 8) {
     throw new Error("Owner password must be at least 8 characters.");
   }
+  const appChannel = input.appChannel === "desktop" ? "desktop" : "web";
+  if (appChannel === "desktop" && !input.ownerEmail.trim()) {
+    throw new Error("Windows app customers sign in with their email. Please enter the owner's email.");
+  }
+
+  const safeRenewalPrice =
+    input.yearlyRenewalPrice !== undefined && input.yearlyRenewalPrice !== null && Number.isFinite(Number(input.yearlyRenewalPrice))
+      ? Math.max(0, Number(input.yearlyRenewalPrice))
+      : null;
 
   const tenantId = await withPlatformTx(async (client) => {
     const tRes = await client.query<{ id: string }>(
-      `INSERT INTO public.tenants (name, slug, custom_domain, vertical_key, tier, max_users, max_branches, max_storage_mb, amc_renewal_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO public.tenants (name, slug, custom_domain, vertical_key, tier, max_users, max_branches, max_storage_mb, amc_renewal_date, yearly_renewal_price, renewal_notes, desktop_machine_code, app_channel, kyc_phone)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING id`,
       [
         input.name.trim(),
@@ -77,6 +96,11 @@ export async function provisionTenantAction(input: {
         input.maxBranches ?? tierMeta.maxBranches,
         input.maxStorageMb ?? 250,
         input.amcRenewalDate || null,
+        safeRenewalPrice,
+        input.renewalNotes?.trim() || null,
+        input.desktopMachineCode?.trim().toUpperCase() || null,
+        appChannel,
+        input.ownerPhone?.trim() || null,
       ]
     );
     const tid = tRes.rows[0].id;
@@ -158,14 +182,15 @@ export async function provisionTenantAction(input: {
 
     // Seed Tenant Owner user
     await client.query(
-      `INSERT INTO public.profiles (tenant_id, role, full_name, email, username, password_hash, must_change_password)
-       VALUES ($1, 'owner', $2, $3, $4, $5, true)`,
+      `INSERT INTO public.profiles (tenant_id, role, full_name, email, username, password_hash, must_change_password, password_set_by_admin_at, phone)
+       VALUES ($1, 'owner', $2, $3, $4, $5, true, now(), $6)`,
       [
         tid,
         input.ownerName.trim(),
         input.ownerEmail.trim().toLowerCase() || null,
-        input.ownerUsername.trim().toLowerCase(),
+        input.ownerUsername?.trim().toLowerCase() || null,
         hashPassword(tempPassword),
+        input.ownerPhone?.trim() || null,
       ]
     );
 
@@ -344,7 +369,10 @@ export async function updateTenantQuotasAndStatusAction(
     maxProductPhotos?: number;
     maxRevisionsPerBill?: number;
     revisionRetentionDays?: number;
-    amcRenewalDate: string | null;
+    amcRenewalDate?: string | null;
+    yearlyRenewalPrice?: number | null;
+    renewalNotes?: string | null;
+    desktopMachineCode?: string | null;
     customDomain: string | null;
   }
 ) {
@@ -352,6 +380,13 @@ export async function updateTenantQuotasAndStatusAction(
   const safeMaxPhotos = Math.max(10, Math.min(10000, Math.round(Number(input.maxProductPhotos ?? 200) || 200)));
   const safeMaxRevs = Math.max(5, Math.min(500, Math.round(Number(input.maxRevisionsPerBill ?? 50) || 50)));
   const safeRetentionDays = Math.max(7, Math.min(3650, Math.round(Number(input.revisionRetentionDays ?? 180) || 180)));
+  const safeRenewalPrice =
+    input.yearlyRenewalPrice !== undefined && input.yearlyRenewalPrice !== null && String(input.yearlyRenewalPrice).trim() !== ""
+      ? Math.max(0, Number(input.yearlyRenewalPrice))
+      : null;
+  if (safeRenewalPrice !== null && !Number.isFinite(safeRenewalPrice)) {
+    throw new Error("Yearly renewal price must be a valid non-negative number.");
+  }
 
   await withPlatformTx(async (client) => {
     const cleanDomain = input.customDomain?.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0] || null;
@@ -359,8 +394,11 @@ export async function updateTenantQuotasAndStatusAction(
       `UPDATE public.tenants
        SET status = $1, max_users = $2, max_branches = $3, max_storage_mb = $4,
            max_product_photos = $5, max_revisions_per_bill = $6, revision_retention_days = $7,
-           amc_renewal_date = $8, custom_domain = $9
-       WHERE id = $10`,
+           amc_renewal_date = CASE WHEN $14 THEN $8::date ELSE amc_renewal_date END, custom_domain = $9,
+           yearly_renewal_price = CASE WHEN $15 THEN $10::numeric ELSE yearly_renewal_price END,
+           renewal_notes = CASE WHEN $16 THEN $11 ELSE renewal_notes END,
+           desktop_machine_code = CASE WHEN $17 THEN $12 ELSE desktop_machine_code END
+       WHERE id = $13`,
       [
         input.status,
         input.maxUsers,
@@ -371,7 +409,14 @@ export async function updateTenantQuotasAndStatusAction(
         safeRetentionDays,
         input.amcRenewalDate || null,
         cleanDomain,
+        safeRenewalPrice,
+        input.renewalNotes?.trim() || null,
+        input.desktopMachineCode?.trim().toUpperCase() || null,
         tenantId,
+        input.amcRenewalDate !== undefined,
+        input.yearlyRenewalPrice !== undefined,
+        input.renewalNotes !== undefined,
+        input.desktopMachineCode !== undefined,
       ]
     );
 
@@ -426,7 +471,7 @@ export async function adminSetUserPasswordAction(
     await client.query(
       `UPDATE public.profiles
        SET password_hash = $1, must_change_password = $2, session_version = session_version + 1,
-           failed_login_count = 0, locked_until = NULL
+           failed_login_count = 0, locked_until = NULL, password_set_by_admin_at = now()
        WHERE id = $3`,
       [hashPassword(newPassword), mustChangePassword, targetUserId]
     );
@@ -449,34 +494,26 @@ export async function adminSetUserPasswordAction(
 }
 
 export async function updatePermissionMatrixAction(
-  tenantId: string | "global",
+  tenantId: string,
   role: TenantRole,
   permissionKey: string,
   allowed: boolean
 ) {
   const ctx = await requirePlatformAdmin();
   await withPlatformTx(async (client) => {
-    if (tenantId === "global") {
-      const col = role === "owner" ? "default_owner" : role === "branch_admin" ? "default_branch_admin" : "default_worker";
-      await client.query(`UPDATE public.permission_definitions SET ${col} = $1 WHERE permission_key = $2`, [
-        allowed,
-        permissionKey,
-      ]);
-    } else {
-      await client.query(
-        `INSERT INTO public.tenant_role_permissions (tenant_id, role, permission_key, allowed)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id, role, permission_key) DO UPDATE SET allowed = EXCLUDED.allowed`,
-        [tenantId, role, permissionKey, allowed]
-      );
-      await client.query(
-        `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
-         VALUES ($1, $2, 'platform.permission_updated', 'permission', $3, $4)`,
-        [tenantId, ctx.user.id, permissionKey, JSON.stringify({ role, allowed })]
-      );
-    }
+    await client.query(
+      `INSERT INTO public.tenant_role_permissions (tenant_id, role, permission_key, allowed)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (tenant_id, role, permission_key) DO UPDATE SET allowed = EXCLUDED.allowed`,
+      [tenantId, role, permissionKey, allowed]
+    );
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.permission_updated', 'permission', $3, $4)`,
+      [tenantId, ctx.user.id, permissionKey, JSON.stringify({ role, allowed })]
+    );
   });
-  revalidatePath("/platform/permissions");
+  revalidatePath(`/platform/tenants/${tenantId}`);
 }
 
 export async function upsertMasterHsnAction(input: {
@@ -527,7 +564,7 @@ export async function upsertMasterHsnAction(input: {
       );
     }
   });
-  revalidatePath("/platform/permissions");
+  revalidatePath("/platform", "layout");
 }
 
 export async function startImpersonationAction(tenantId: string, mode: "read" | "write" = "read") {
@@ -564,4 +601,452 @@ export async function exitImpersonationAction() {
   const cookieStore = await cookies();
   cookieStore.delete(IMPERSONATE_COOKIE_NAME);
   redirect("/platform");
+}
+
+/** Saves global Super Admin Support Contact (phone, WhatsApp, email, UPI) used across Login, Lock & Billing screens. */
+export async function updatePlatformSupportConfigAction(input: Partial<PlatformSupportConfig>) {
+  const ctx = await requirePlatformAdmin();
+  const saved = await savePlatformSupportConfig(input);
+  await withPlatformTx(async (client) => {
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES (NULL, $1, 'platform.support_contact_updated', 'platform_settings', 'support_contact', $2)`,
+      [ctx.user.id, JSON.stringify(saved)]
+    );
+  });
+  revalidatePath("/platform", "layout");
+  revalidatePath("/platform/tenants");
+  revalidatePath("/login");
+  return saved;
+}
+
+/**
+ * Generates a one-time Ed25519-signed Offline Desktop Password Override code (`NXPW1...`)
+ * valid for 24h so a shop owner on an offline Windows PC can reset a forgotten password immediately.
+ */
+export async function generateDesktopPasswordOverrideAction(input: {
+  tenantId?: string | null;
+  machineCode: string;
+  targetIdentifier?: string | null;
+  validHours?: number;
+}) {
+  const ctx = await requirePlatformAdmin();
+  const privateKeyPem = readSigningPrivateKey();
+  if (!privateKeyPem) {
+    throw new Error(
+      "Signing private key not found on this server. Set NEXUS_LICENSE_PRIVATE_KEY env var or run `npm run license:admin -- reset-pw --machine=NX-...`."
+    );
+  }
+  const cleanMachine = input.machineCode.trim().toUpperCase();
+  if (!cleanMachine) throw new Error("PC Machine Code is required.");
+
+  const hours = Math.max(1, Math.min(168, Number(input.validHours ?? 24) || 24));
+  const now = Date.now();
+  const payload: PasswordOverridePayload = {
+    v: 1,
+    machineId: cleanMachine,
+    targetIdentifier: input.targetIdentifier?.trim().toLowerCase() || null,
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + hours * 60 * 60 * 1000).toISOString(),
+    nonce: crypto.randomBytes(8).toString("hex"),
+  };
+
+  const token = signPasswordOverridePayload(payload, privateKeyPem);
+
+  await withPlatformTx(async (client) => {
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.desktop_pw_override_generated', 'profile', $3, $4)`,
+      [
+        input.tenantId ?? null,
+        ctx.user.id,
+        payload.targetIdentifier ?? cleanMachine,
+        JSON.stringify({ machineCode: cleanMachine, validHours: hours }),
+      ]
+    );
+  });
+
+  return { token, expiresAt: payload.expiresAt };
+}
+
+/**
+ * Super Admin KYC review action for self-registered workspaces.
+ * Approving optionally sets their starting tier, custom yearly renewal price & due date in one click.
+ */
+export async function reviewTenantKycAction(input: {
+  tenantId: string;
+  decision: "approved" | "rejected";
+  tier?: TierKey;
+  yearlyRenewalPrice?: number | null;
+  amcRenewalDate?: string | null;
+  rejectionReason?: string | null;
+  /** Optional new password for the owner, assigned while approving. */
+  ownerPassword?: string | null;
+}) {
+  const ctx = await requirePlatformAdmin();
+  if (input.decision === "rejected" && !input.rejectionReason?.trim()) {
+    throw new Error("Please provide a short reason so the business owner knows what to fix.");
+  }
+
+  const ownerPassword = input.decision === "approved" ? input.ownerPassword?.trim() || null : null;
+  if (ownerPassword && ownerPassword.length < 8) {
+    throw new Error("Password must be at least 8 characters.");
+  }
+
+  const safePrice =
+    input.yearlyRenewalPrice !== undefined &&
+    input.yearlyRenewalPrice !== null &&
+    String(input.yearlyRenewalPrice).trim() !== ""
+      ? Math.max(0, Number(input.yearlyRenewalPrice))
+      : null;
+
+  await withPlatformTx(async (client) => {
+    const existing = await client.query<{ id: string; tier: TierKey }>(
+      "SELECT id, tier FROM public.tenants WHERE id = $1 FOR UPDATE",
+      [input.tenantId]
+    );
+    const t = existing.rows[0];
+    if (!t) throw new Error("Workspace not found.");
+
+    if (input.decision === "approved") {
+      const nextTier = input.tier ?? t.tier;
+      const meta = TIER_META[nextTier];
+      await client.query(
+        `UPDATE public.tenants
+         SET kyc_status = 'approved',
+             kyc_reviewed_at = now(),
+             kyc_reviewed_by = $1,
+             kyc_rejection_reason = NULL,
+             tier = $2,
+             max_users = GREATEST(max_users, $3),
+             max_branches = GREATEST(max_branches, $4),
+             yearly_renewal_price = COALESCE($5, yearly_renewal_price),
+             amc_renewal_date = COALESCE($6::date, amc_renewal_date)
+         WHERE id = $7`,
+        [
+          ctx.user.id,
+          nextTier,
+          meta.maxUsers,
+          meta.maxBranches,
+          safePrice,
+          input.amcRenewalDate || null,
+          input.tenantId,
+        ]
+      );
+      if (ownerPassword) {
+        await client.query(
+          `UPDATE public.profiles
+           SET password_hash = $1, must_change_password = true, session_version = session_version + 1,
+               failed_login_count = 0, locked_until = NULL, password_set_by_admin_at = now()
+           WHERE tenant_id = $2 AND role = 'owner' AND deleted_at IS NULL`,
+          [hashPassword(ownerPassword), input.tenantId]
+        );
+      }
+    } else {
+      await client.query(
+        `UPDATE public.tenants
+         SET kyc_status = 'rejected',
+             kyc_reviewed_at = now(),
+             kyc_reviewed_by = $1,
+             kyc_rejection_reason = $2
+         WHERE id = $3`,
+        [ctx.user.id, input.rejectionReason!.trim(), input.tenantId]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, $3, 'tenant', ($1::uuid)::text, $4)`,
+      [
+        input.tenantId,
+        ctx.user.id,
+        input.decision === "approved" ? "platform.kyc_approved" : "platform.kyc_rejected",
+        JSON.stringify({
+          decision: input.decision,
+          tier: input.tier ?? t.tier,
+          yearlyRenewalPrice: safePrice,
+          rejectionReason: input.decision === "rejected" ? input.rejectionReason?.trim() : null,
+        }),
+      ]
+    );
+  });
+
+  revalidatePath("/platform");
+  revalidatePath("/platform/tenants");
+  revalidatePath(`/platform/tenants/${input.tenantId}`);
+}
+
+/**
+ * Soft-deletes a tenant user after strict confirmation text verification.
+ * Immediately revokes active sessions and blocks login while preserving 100% of audit/bill history.
+ * Never allows deleting Platform Super Admins.
+ */
+export async function deleteTenantUserAction(userId: string, confirmIdentifier: string) {
+  const ctx = await requirePlatformAdmin();
+  const typed = confirmIdentifier.trim().toLowerCase();
+  if (!typed) {
+    throw new Error("Please type the exact confirmation text shown to soft-delete this user.");
+  }
+
+  let deletedTenantId: string | null = null;
+
+  await withPlatformTx(async (client) => {
+    const res = await client.query<{
+      id: string;
+      tenant_id: string | null;
+      is_platform_admin: boolean;
+      full_name: string;
+      email: string | null;
+      username: string | null;
+      role: string;
+    }>(
+      "SELECT id, tenant_id, is_platform_admin, full_name, email, username, role FROM public.profiles WHERE id = $1 FOR UPDATE",
+      [userId]
+    );
+    const u = res.rows[0];
+    if (!u) throw new Error("User not found.");
+    if (u.is_platform_admin) throw new Error("Platform Super Admin accounts cannot be deleted here.");
+
+    const expected = (u.email || u.username || u.full_name).trim().toLowerCase();
+    if (typed !== expected) {
+      throw new Error(`Confirmation mismatch. You must type "${u.email || u.username || u.full_name}" exactly.`);
+    }
+
+    deletedTenantId = u.tenant_id;
+
+    await client.query(
+      `UPDATE public.profiles
+       SET deleted_at = now(),
+           deleted_by = $1,
+           is_active = false,
+           session_version = session_version + 1
+       WHERE id = $2`,
+      [ctx.user.id, userId]
+    );
+
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.user_soft_deleted', 'profile', $3, $4)`,
+      [
+        u.tenant_id,
+        ctx.user.id,
+        userId,
+        JSON.stringify({ full_name: u.full_name, email: u.email, username: u.username, role: u.role }),
+      ]
+    );
+  });
+
+  revalidatePath("/platform");
+  revalidatePath("/platform/tenants");
+  revalidatePath("/platform", "layout");
+  if (deletedTenantId) {
+    revalidatePath(`/platform/tenants/${deletedTenantId}`);
+  }
+}
+
+/** Restores a soft-deleted user account in 1 click. */
+export async function restoreTenantUserAction(userId: string) {
+  const ctx = await requirePlatformAdmin();
+  let tenantId: string | null = null;
+  await withPlatformTx(async (client) => {
+    const res = await client.query<{ id: string; tenant_id: string | null; full_name: string }>(
+      "SELECT id, tenant_id, full_name FROM public.profiles WHERE id = $1 FOR UPDATE",
+      [userId]
+    );
+    const u = res.rows[0];
+    if (!u) throw new Error("User not found.");
+    tenantId = u.tenant_id;
+    await client.query(
+      `UPDATE public.profiles
+       SET deleted_at = NULL, deleted_by = NULL, is_active = true
+       WHERE id = $1`,
+      [userId]
+    );
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.user_restored', 'profile', $3, $4)`,
+      [u.tenant_id, ctx.user.id, userId, JSON.stringify({ full_name: u.full_name })]
+    );
+  });
+  revalidatePath("/platform/tenants");
+  revalidatePath("/platform", "layout");
+  if (tenantId) revalidatePath(`/platform/tenants/${tenantId}`);
+}
+
+/**
+ * Soft-deletes (archives) a tenant workspace after strict slug confirmation.
+ * Preserves 100% of bills, stock, customers, products & backups for 1-click recovery.
+ */
+export async function deleteTenantWorkspaceAction(tenantId: string, confirmSlug: string) {
+  const ctx = await requirePlatformAdmin();
+  const typed = confirmSlug.trim().toLowerCase();
+  if (!typed) {
+    throw new Error("Please type the exact workspace slug to confirm archiving this workspace.");
+  }
+
+  await withPlatformTx(async (client) => {
+    const res = await client.query<{ id: string; name: string; slug: string }>(
+      "SELECT id, name, slug FROM public.tenants WHERE id = $1 FOR UPDATE",
+      [tenantId]
+    );
+    const t = res.rows[0];
+    if (!t) throw new Error("Workspace not found.");
+    if (typed !== t.slug.trim().toLowerCase()) {
+      throw new Error(`Confirmation mismatch. You must type "${t.slug}" exactly.`);
+    }
+
+    await client.query(
+      `UPDATE public.tenants
+       SET deleted_at = now(), deleted_by = $1, status = 'suspended'
+       WHERE id = $2`,
+      [ctx.user.id, tenantId]
+    );
+    await client.query(
+      "UPDATE public.profiles SET session_version = session_version + 1 WHERE tenant_id = $1",
+      [tenantId]
+    );
+
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.tenant_soft_deleted', 'tenant', ($1::uuid)::text, $3)`,
+      [tenantId, ctx.user.id, JSON.stringify({ name: t.name, slug: t.slug })]
+    );
+  });
+
+  revalidatePath("/platform");
+  revalidatePath("/platform/tenants");
+  revalidatePath(`/platform/tenants/${tenantId}`);
+  revalidatePath("/platform", "layout");
+}
+
+/** Restores a soft-deleted (archived) workspace in 1 click. */
+export async function restoreTenantWorkspaceAction(tenantId: string) {
+  const ctx = await requirePlatformAdmin();
+  await withPlatformTx(async (client) => {
+    const res = await client.query<{ id: string; name: string; slug: string }>(
+      "SELECT id, name, slug FROM public.tenants WHERE id = $1 FOR UPDATE",
+      [tenantId]
+    );
+    const t = res.rows[0];
+    if (!t) throw new Error("Workspace not found.");
+    await client.query(
+      `UPDATE public.tenants
+       SET deleted_at = NULL, deleted_by = NULL, status = 'active'
+       WHERE id = $1`,
+      [tenantId]
+    );
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.tenant_restored', 'tenant', ($1::uuid)::text, $3)`,
+      [tenantId, ctx.user.id, JSON.stringify({ name: t.name, slug: t.slug })]
+    );
+  });
+  revalidatePath("/platform");
+  revalidatePath("/platform/tenants");
+  revalidatePath(`/platform/tenants/${tenantId}`);
+  revalidatePath("/platform", "layout");
+}
+
+/**
+ * Records a customer renewal payment ("Mark Paid"), optionally extends their yearly
+ * renewal due date (+1 year), and automatically unblocks them if paused for unpaid bills.
+ */
+export async function recordTenantPaymentAction(input: {
+  tenantId: string;
+  amount: number;
+  paymentMode: "upi" | "bank_transfer" | "cash" | "card" | "other";
+  paymentStatus?: "paid" | "partial";
+  referenceNo?: string | null;
+  notes?: string | null;
+  nextDueDate?: string | null;
+  unblockIfBlocked?: boolean;
+}) {
+  const ctx = await requirePlatformAdmin();
+  const safeAmount = Number(input.amount);
+  if (!Number.isFinite(safeAmount) || safeAmount < 0) {
+    throw new Error("Please enter a valid payment amount.");
+  }
+  const nextStatus = input.paymentStatus === "partial" ? "partial" : "paid";
+  const shouldUnblock = input.unblockIfBlocked !== false;
+
+  await withPlatformTx(async (client) => {
+    const tRes = await client.query<{ id: string; name: string }>(
+      "SELECT id, name FROM public.tenants WHERE id = $1 FOR UPDATE",
+      [input.tenantId]
+    );
+    if (!tRes.rows[0]) throw new Error("Workspace not found.");
+
+    await client.query(
+      `INSERT INTO public.tenant_renewal_payments
+         (tenant_id, amount, payment_mode, payment_status, reference_no, notes, next_due_date, recorded_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8)`,
+      [
+        input.tenantId,
+        safeAmount,
+        input.paymentMode,
+        nextStatus,
+        input.referenceNo?.trim() || null,
+        input.notes?.trim() || null,
+        input.nextDueDate || null,
+        ctx.user.id,
+      ]
+    );
+
+    await client.query(
+      `UPDATE public.tenants
+       SET payment_status = $1,
+           last_paid_at = now(),
+           last_paid_amount = $2,
+           amc_renewal_date = COALESCE($3::date, amc_renewal_date),
+           grace_until = CASE WHEN $3::date IS NULL THEN grace_until ELSE NULL END,
+           status = CASE WHEN $4 AND deleted_at IS NULL THEN 'active' ELSE status END,
+           access_blocked = CASE WHEN $4 THEN false ELSE access_blocked END,
+           access_block_message = CASE WHEN $4 THEN NULL ELSE access_block_message END,
+           access_block_amount = CASE WHEN $4 THEN NULL ELSE access_block_amount END,
+           access_blocked_at = CASE WHEN $4 THEN NULL ELSE access_blocked_at END
+       WHERE id = $5`,
+      [nextStatus, safeAmount, input.nextDueDate || null, shouldUnblock, input.tenantId]
+    );
+
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.renewal_payment_recorded', 'tenant', ($1::uuid)::text, $3)`,
+      [
+        input.tenantId,
+        ctx.user.id,
+        JSON.stringify({
+          amount: safeAmount,
+          mode: input.paymentMode,
+          status: nextStatus,
+          referenceNo: input.referenceNo?.trim() || null,
+          nextDueDate: input.nextDueDate || null,
+          unblocked: shouldUnblock,
+        }),
+      ]
+    );
+  });
+
+  revalidatePath("/platform");
+  revalidatePath("/platform/tenants");
+  revalidatePath(`/platform/tenants/${input.tenantId}`);
+  revalidatePath("/platform", "layout");
+}
+
+/** Marks a customer's renewal billing status back to Unpaid (e.g. when a new billing cycle opens). */
+export async function markTenantUnpaidAction(tenantId: string) {
+  const ctx = await requirePlatformAdmin();
+  await withPlatformTx(async (client) => {
+    await client.query(
+      "UPDATE public.tenants SET payment_status = 'unpaid' WHERE id = $1",
+      [tenantId]
+    );
+    await client.query(
+      `INSERT INTO public.audit_logs (tenant_id, actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, $2, 'platform.payment_marked_unpaid', 'tenant', ($1::uuid)::text, '{}'::jsonb)`,
+      [tenantId, ctx.user.id]
+    );
+  });
+  revalidatePath("/platform/tenants");
+  revalidatePath(`/platform/tenants/${tenantId}`);
+  revalidatePath("/platform", "layout");
 }

@@ -105,7 +105,7 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
       steps: [
         "Check the top summary to see Total Billed, Total Paid, and Balance Due.",
         "For a Customer: click Receive Payment when they pay Cash/UPI against their due.",
-        "For a Supplier: click + New Purchase Bill when new stock arrives (use 'Scan Physical Bill with Free AI' to copy a prompt for ChatGPT/Gemini/AI Studio/DeepSeek, attach the optimized bill photo, and review before saving), or Pay / Adjust ₹ when you pay them.",
+        "For a Supplier: click + New Purchase Bill when new stock arrives (use 'Scan Physical Bill with your AI tool' to copy a prompt for ChatGPT/Gemini/AI Studio/DeepSeek, attach the optimized bill photo, and review before saving), or Pay / Adjust ₹ when you pay them.",
         "Click Download PDF or Excel to share a clean statement on WhatsApp for matching accounts.",
       ],
       tip: "Need to fix an old entry? Use the Edit and History buttons right on any bill row.",
@@ -153,15 +153,27 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
   {
     match: (p) => p.startsWith("/dashboard/storefront"),
     guide: {
-      title: "Website & PDF Catalogue",
-      whatItIs: "Turn on your own online product website and download a printable PDF catalogue to share on WhatsApp.",
+      title: "Website",
+      whatItIs: "Turn on your own online product website where buyers can browse and send orders.",
       steps: [
-        "Turn Online Store ON and enter your shop's WhatsApp number.",
-        "Choose which products to show on your website and upload clear product photos.",
+        "Open Website Settings and enter your shop's WhatsApp number.",
+        "Choose which products to show and upload clear product photos.",
         "Copy your Website Link and share it on WhatsApp — buyers can pick sizes and send orders directly to you.",
-        "Click Download PDF Catalogue anytime to send a neat photo price list to wholesale buyers.",
       ],
-      tip: "Don't want to show prices publicly? Turn Hide Prices ON so buyers click 'Ask for Price' on WhatsApp.",
+      tip: "Don't want to show prices publicly? Choose Hide Prices so buyers click 'Ask for Price' on WhatsApp.",
+    },
+  },
+  {
+    match: (p) => p.startsWith("/dashboard/catalogue"),
+    guide: {
+      title: "PDF Catalogue",
+      whatItIs: "Make a photo price list of your products as a PDF, to share on WhatsApp or print.",
+      steps: [
+        "Check the title, which prices to show and your WhatsApp number, then press Save.",
+        "Add a photo to each product in the list.",
+        "Press Download PDF, or copy the catalogue link and send it to buyers.",
+      ],
+      tip: "Mark products as New Arrival to make a catalogue of only the new items.",
     },
   },
   {

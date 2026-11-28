@@ -4,6 +4,8 @@ import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { loadStockValuation } from "@/lib/analytics/stock-valuation";
 import { withTenantTx } from "@/lib/db";
+import { mapInBatches } from "@/lib/async";
+import { isDesktopMode } from "@/lib/env";
 import { fetchImageForPdf } from "@/lib/pdf/image-helper";
 import { getPublicAssetUrl } from "@/lib/storage/s3-client";
 
@@ -62,6 +64,12 @@ export async function GET(request: NextRequest) {
       (rawLogoKey ? getPublicAssetUrl(rawLogoKey) : null);
     const pdfSafeLogo = await fetchImageForPdf(logoSource, { format: "png", maxDim: 160 });
 
+    // Photos are read a few at a time; the web app shows them for the first 300 products.
+    const withPhotos = isDesktopMode() ? report.products.length : 300;
+    const photos = await mapInBatches(report.products, 16, async (p, index) =>
+      index < withPhotos ? fetchImageForPdf(p.thumb_url, { format: "jpeg", maxDim: 120 }) : null
+    );
+
     const { renderStockValuationPdfBuffer } = await import("@/lib/pdf/documents");
     const pdf = await renderStockValuationPdfBuffer({
       tenantName: ctx.tenant.name,
@@ -71,6 +79,7 @@ export async function GET(request: NextRequest) {
       showCostAndProfit,
       summary: report.summary,
       products: report.products,
+      photos,
     });
 
     return new NextResponse(new Uint8Array(pdf), {

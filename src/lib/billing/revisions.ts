@@ -1,3 +1,4 @@
+import { isDesktopMode } from "@/lib/env";
 import type { PoolClient } from "pg";
 import type { LedgerItemLine } from "@/lib/ledger/party-ledger";
 
@@ -40,15 +41,27 @@ export interface InvoiceItemSnapshot {
   sgst: number;
   igst: number;
   line_total: number;
+  /** Kept through edits and restores: size or colour, and what the goods cost then. */
+  variant_attributes?: Record<string, string>;
+  cost_price_snapshot?: number;
 }
 
 export interface InvoicePaymentSnapshot {
   mode: "cash" | "upi" | "card" | "bank_transfer";
   amount: number;
   reference_no?: string | null;
+  /** When the money was received. Kept through edits, reverts and restores. */
+  paid_at?: string | null;
 }
 
 export interface InvoiceSnapshot {
+  /** The bill's original date, so a restore does not move it to today. */
+  created_at?: string | null;
+  /** How much a delete really took off the amount owed, so a restore adds back the same. */
+  due_removed?: number;
+  /** Goods a delete put back on the shelf, so a restore takes out the same again. */
+  stock_removed?: Array<{ variant_id: string; qty: number }>;
+  template_id?: string | null;
   id: string;
   branch_id: string;
   invoice_number: string | null;
@@ -96,6 +109,8 @@ export interface PurchaseItemSnapshot {
 }
 
 export interface PurchaseSnapshot {
+  created_at?: string | null;
+  due_removed?: number;
   id: string;
   branch_id: string;
   supplier_id: string;
@@ -412,6 +427,9 @@ export async function recordBillRevision(
     ]
   );
 
+  // The Windows app keeps every version for good: it is the shop's own PC and drive.
+  if (isDesktopMode()) return versionNo;
+
   // Auto-trim older revisions for this record beyond the tenant's configurable caps
   // (default: keep last 50 versions per bill & 180 days retention; editable by Super Admin).
   const capRes = await client.query<{ max_revs: number; retention_days: number }>(
@@ -435,4 +453,47 @@ export async function recordBillRevision(
   );
 
   return versionNo;
+}
+
+const paise = (n: number) => Math.round(Number(n || 0) * 100);
+
+/**
+ * The payment rows an edited bill should have. Money already received keeps its
+ * own row, method and date, so past day-end totals do not move. When the method
+ * is corrected (cash typed instead of UPI) the money keeps its date; only money
+ * that is really new is dated now (`paid_at: null`).
+ */
+export function reconcilePayments(
+  before: InvoicePaymentSnapshot[],
+  desired: InvoicePaymentSnapshot[]
+): InvoicePaymentSnapshot[] {
+  const wanted = new Map<InvoicePaymentSnapshot["mode"], number>();
+  for (const p of desired) wanted.set(p.mode, (wanted.get(p.mode) ?? 0) + Math.max(0, paise(p.amount)));
+
+  const out: InvoicePaymentSnapshot[] = [];
+  const freed: Array<{ left: number; paid_at: string | null }> = [];
+  for (const old of before) {
+    const amount = paise(old.amount);
+    const keep = Math.min(amount, wanted.get(old.mode) ?? 0);
+    if (keep > 0) {
+      out.push({ mode: old.mode, amount: keep / 100, reference_no: old.reference_no ?? null, paid_at: old.paid_at ?? null });
+      wanted.set(old.mode, (wanted.get(old.mode) ?? 0) - keep);
+    }
+    if (amount > keep) freed.push({ left: amount - keep, paid_at: old.paid_at ?? null });
+  }
+
+  for (const [mode, total] of wanted) {
+    let need = total;
+    const reference = desired.find((p) => p.mode === mode)?.reference_no ?? null;
+    for (const f of freed) {
+      if (need <= 0) break;
+      const take = Math.min(need, f.left);
+      if (take <= 0) continue;
+      out.push({ mode, amount: take / 100, reference_no: reference, paid_at: f.paid_at });
+      f.left -= take;
+      need -= take;
+    }
+    if (need > 0) out.push({ mode, amount: need / 100, reference_no: reference, paid_at: null });
+  }
+  return out;
 }

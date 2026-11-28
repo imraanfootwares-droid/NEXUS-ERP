@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Client-side WebP compression to protect Cloudflare R2 10GB free tier.
+ * Client-side photo compression to protect Cloudflare R2 10GB free tier.
  * Produces `full` (max 1200px, q=0.80, <= 500KB) and `thumb` (400px, q=0.75, ~20KB).
  */
 
@@ -30,11 +30,11 @@ async function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
-async function renderWebp(
-  img: HTMLImageElement,
-  maxDim: number,
-  quality: number
-): Promise<Blob> {
+/**
+ * Photos are saved as JPEG on the web and in the Windows app: it is a format the
+ * PDF exports can embed. WebP photos were silently left out of every PDF.
+ */
+async function renderJpeg(img: HTMLImageElement, maxDim: number, quality: number): Promise<Blob> {
   const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
   const width = Math.max(1, Math.round(img.width * ratio));
   const height = Math.max(1, Math.round(img.height * ratio));
@@ -45,21 +45,25 @@ async function renderWebp(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D context unavailable");
 
-  ctx.drawImage(img, 0, 0, width, height);
-
-  const encode = (type: string) =>
-    new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
-
-  const webp = await encode("image/webp");
-  if (webp?.type === "image/webp") return webp;
-
-  // iPhone Safari cannot create WebP and would return a very large PNG, so use JPEG there.
-  ctx.globalCompositeOperation = "destination-over";
+  // JPEG has no transparency, so see-through areas become white.
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, width, height);
-  const jpeg = await encode("image/jpeg");
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
   if (!jpeg) throw new Error("Could not process this photo. Please try another image.");
   return jpeg;
+}
+
+/** Shrinks a photo until it fits, so a large or detailed picture is never refused. */
+async function renderWithin(img: HTMLImageElement, maxDim: number, quality: number, maxBytes: number): Promise<Blob> {
+  let blob = await renderJpeg(img, maxDim, quality);
+  while (blob.size > maxBytes && maxDim > 200) {
+    maxDim = Math.round(maxDim * 0.85);
+    quality = Math.max(0.5, quality - 0.07);
+    blob = await renderJpeg(img, maxDim, quality);
+  }
+  return blob;
 }
 
 async function shortSha256Hex(blob: Blob): Promise<string> {
@@ -73,13 +77,7 @@ async function shortSha256Hex(blob: Blob): Promise<string> {
 
 export async function compressBillImage(file: File): Promise<{ blob: Blob; hash: string }> {
   const img = await loadImage(file);
-  let blob = await renderWebp(img, 1400, 0.78);
-  if (blob.size > 350 * 1024) {
-    blob = await renderWebp(img, 1200, 0.65);
-  }
-  if (blob.size > 500 * 1024) {
-    blob = await renderWebp(img, 960, 0.55);
-  }
+  const blob = await renderWithin(img, 1400, 0.78, 400 * 1024);
   const hash = await shortSha256Hex(blob);
   return { blob, hash };
 }
@@ -122,27 +120,15 @@ export async function uploadPurchaseBillImage(
 
 export async function compressProductImage(file: File): Promise<CompressedImagePair> {
   const img = await loadImage(file);
-  let fullBlob = await renderWebp(img, 1200, 0.8);
-  if (fullBlob.size > 500 * 1024) {
-    fullBlob = await renderWebp(img, 1000, 0.72);
-  }
-  if (fullBlob.size > 500 * 1024) {
-    throw new Error("Compressed image exceeds 500 KB limit. Please choose a smaller image.");
-  }
-  const thumbBlob = await renderWebp(img, 400, 0.75);
+  const fullBlob = await renderWithin(img, 1200, 0.8, 500 * 1024);
+  const thumbBlob = await renderJpeg(img, 400, 0.75);
   const hash = await shortSha256Hex(fullBlob);
   return { fullBlob, thumbBlob, hash };
 }
 
 export async function compressLogoImage(file: File): Promise<{ blob: Blob; hash: string }> {
   const img = await loadImage(file);
-  let blob = await renderWebp(img, 600, 0.85);
-  if (blob.size > 200 * 1024) {
-    blob = await renderWebp(img, 480, 0.75);
-  }
-  if (blob.size > 200 * 1024) {
-    throw new Error("Logo exceeds 200 KB limit.");
-  }
+  const blob = await renderWithin(img, 600, 0.85, 200 * 1024);
   const hash = await shortSha256Hex(blob);
   return { blob, hash };
 }
@@ -167,8 +153,8 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * Compresses image to WebP and uploads directly to Cloudflare R2 via presigned PUT URLs.
- * In Dev Preview Mode (when R2 env vars are not yet set), falls back to an in-memory WebP Data URL.
+ * Compresses the photo and uploads it directly to storage with presigned PUT URLs.
+ * In Dev Preview Mode (when R2 env vars are not yet set), falls back to an in-memory data URL.
  */
 export async function uploadProductPhotoToStorage(
   file: File

@@ -5,7 +5,7 @@ import { assertAccess, canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { withTenantTx } from "@/lib/db";
-import { isConfigured } from "@/lib/env";
+import { isDesktopMode, isConfigured } from "@/lib/env";
 import { deleteObject, deriveThumbKey, headObject } from "@/lib/storage/s3-client";
 import type { StorefrontConfig } from "@/types/database";
 
@@ -25,6 +25,40 @@ export async function updateStorefrontConfigAction(config: StorefrontConfig) {
 
   revalidateTag(`sf:${ctx.tenant.id}`, "max");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
+}
+
+/** The details printed in the PDF catalogue. Other website settings are left as they are. */
+export async function updateCatalogueSettingsAction(
+  settings: Pick<
+    StorefrontConfig,
+    "catalogue_price_display" | "whatsapp_number" | "show_sizes" | "show_brand" | "show_description" | "show_carton_info"
+  >
+) {
+  const ctx = await getServerSessionContext();
+  assertAccess(ctx, "catalogue.export", { isMutation: true });
+  const allowed = {
+    catalogue_price_display: settings.catalogue_price_display,
+    whatsapp_number: settings.whatsapp_number,
+    show_sizes: settings.show_sizes,
+    show_brand: settings.show_brand,
+    show_description: settings.show_description,
+    show_carton_info: settings.show_carton_info,
+  };
+
+  await withTenantTx(
+    { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+    async (client) => {
+      await client.query(
+        "UPDATE public.tenants SET storefront_config = COALESCE(storefront_config, '{}'::jsonb) || $1::jsonb WHERE id = $2",
+        [JSON.stringify(allowed), ctx.tenant.id]
+      );
+    }
+  );
+
+  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  revalidatePath("/dashboard/catalogue");
+  revalidatePath("/dashboard/storefront");
 }
 
 export async function toggleProductWebFlagsAction(
@@ -32,7 +66,10 @@ export async function toggleProductWebFlagsAction(
   flags: { is_published_web?: boolean; is_new_arrival?: boolean }
 ) {
   const ctx = await getServerSessionContext();
-  assertAccess(ctx, "website.manage", { isMutation: true });
+  // "New arrival" also drives the PDF catalogue; showing on the website needs the website.
+  const catalogueOnly =
+    flags.is_published_web === undefined && canAccess(ctx, "catalogue.export", { isMutation: true }).allowed;
+  assertAccess(ctx, catalogueOnly ? "catalogue.export" : "website.manage", { isMutation: true });
 
   await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
@@ -49,6 +86,7 @@ export async function toggleProductWebFlagsAction(
 
   revalidateTag(`sf:${ctx.tenant.id}`, "max");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
 }
 
 export async function confirmProductImageAction(
@@ -164,9 +202,48 @@ export async function confirmProductImageAction(
   revalidatePath("/dashboard/billing/new");
 }
 
+/**
+ * Product photos saved as WebP by earlier versions of the web app. PDFs cannot
+ * print them until the browser re-saves them as JPEG.
+ */
+export async function listPhotosToPrepareAction(): Promise<Array<{ productId: string; key: string }>> {
+  const ctx = await getServerSessionContext();
+  assertAccess(ctx, "catalogue.export");
+  // The Windows app has always saved photos as JPEG.
+  if (isDesktopMode() || !isConfigured.storage) return [];
+
+  const rows = await withTenantTx(
+    { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+    async (client) => {
+      const res = await client.query<{ id: string; primary_image_key: string }>(
+        `SELECT id, primary_image_key FROM public.products
+         WHERE tenant_id = $1 AND is_active = true AND primary_image_key LIKE 'public/%'
+         ORDER BY updated_at DESC LIMIT 150`,
+        [ctx.tenant.id]
+      );
+      return res.rows;
+    }
+  );
+  const found: Array<{ productId: string; key: string }> = [];
+  for (let i = 0; i < rows.length; i += 8) {
+    await Promise.all(
+      rows.slice(i, i + 8).map(async (row) => {
+        const head = await headObject("public", row.primary_image_key).catch(() => null);
+        if (head?.exists && head.contentType === "image/webp") {
+          found.push({ productId: row.id, key: row.primary_image_key });
+        }
+      })
+    );
+  }
+  return found;
+}
+
 export async function removeProductImageAction(productId: string, fullKey: string) {
   const ctx = await getServerSessionContext();
   if (!ctx || !ctx.tenant) throw new Error("Unauthorized");
+  if (!fullKey.startsWith("data:") && !fullKey.startsWith(`public/${ctx.tenant.id}/products/`)) {
+    throw new Error("Invalid photo.");
+  }
   if (
     !canAccess(ctx, "website.manage", { isMutation: true }).allowed &&
     !canAccess(ctx, "stock.manage", { isMutation: true }).allowed
@@ -178,7 +255,19 @@ export async function removeProductImageAction(productId: string, fullKey: strin
   const thumbKey = deriveThumbKey(fullKey);
   let removedBytes = 0;
 
-  if (!isDevDataUrl && isConfigured.storage) {
+  // The same picture on two products is one stored file, so another product may still need it.
+  const shared = await withTenantTx(
+    { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
+    async (client) => {
+      const res = await client.query(
+        "SELECT 1 FROM public.products WHERE tenant_id = $1 AND id <> $2 AND (primary_image_key = $3 OR $3 = ANY(gallery_keys)) LIMIT 1",
+        [ctx.tenant!.id, productId, fullKey]
+      );
+      return res.rows.length > 0;
+    }
+  );
+
+  if (!shared && !isDevDataUrl && isConfigured.storage) {
     const [fullHead, thumbHead] = await Promise.all([
       headObject("public", fullKey).catch(() => ({ exists: false, contentLength: 0 })),
       headObject("public", thumbKey).catch(() => ({ exists: false, contentLength: 0 })),
@@ -244,4 +333,5 @@ export async function createQuickCatalogueItemAction(input: {
 
   revalidateTag(`sf:${ctx.tenant.id}`, "max");
   revalidatePath("/dashboard/storefront");
+  revalidatePath("/dashboard/catalogue");
 }

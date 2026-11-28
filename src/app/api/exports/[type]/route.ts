@@ -40,8 +40,17 @@ export async function GET(
           `SELECT i.invoice_number, i.invoice_type, (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
                   i.customer_snapshot->>'name' AS customer_name,
                   i.customer_snapshot->>'gstin' AS customer_gstin,
-                  i.supply_type, i.taxable_amount, i.cgst_amount, i.sgst_amount, i.igst_amount, i.grand_total, i.status
+                  i.supply_type,
+                  -- Returns count against sales and cancelled bills count as nothing, so totals add up.
+                  (i.taxable_amount * f.sign) AS taxable_amount, (i.cgst_amount * f.sign) AS cgst_amount,
+                  (i.sgst_amount * f.sign) AS sgst_amount, (i.igst_amount * f.sign) AS igst_amount,
+                  (i.grand_total * f.sign) AS grand_total, i.status
            FROM public.invoices i
+           CROSS JOIN LATERAL (
+             SELECT CASE WHEN i.status = 'cancelled' THEN 0
+                         WHEN i.invoice_type = 'return_credit_note' THEN -1
+                         ELSE 1 END AS sign
+           ) f
            WHERE i.tenant_id = $1 AND i.status <> 'draft'
              AND (i.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2::date AND $3::date
            ORDER BY i.created_at DESC`,
@@ -68,10 +77,12 @@ export async function GET(
       if (type === "hsn_summary") {
         const res = await client.query(
           `SELECT COALESCE(ii.hsn_code, 'NA') AS hsn_code, ii.gst_rate,
-                  SUM(ii.qty) AS total_qty, SUM(ii.taxable_value) AS taxable_value,
-                  SUM(ii.cgst) AS cgst, SUM(ii.sgst) AS sgst, SUM(ii.igst) AS igst, SUM(ii.line_total) AS total_value
+                  SUM(ii.qty * f.sign) AS total_qty, SUM(ii.taxable_value * f.sign) AS taxable_value,
+                  SUM(ii.cgst * f.sign) AS cgst, SUM(ii.sgst * f.sign) AS sgst, SUM(ii.igst * f.sign) AS igst,
+                  SUM(ii.line_total * f.sign) AS total_value
            FROM public.invoice_items ii
            JOIN public.invoices i ON i.id = ii.invoice_id
+           CROSS JOIN LATERAL (SELECT CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END AS sign) f
            WHERE i.tenant_id = $1 AND i.status NOT IN ('draft','cancelled')
              AND (i.created_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2::date AND $3::date
            GROUP BY 1, 2
@@ -182,6 +193,23 @@ export async function GET(
       headers: {
         "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="${type}-${from}-to-${to}.json"`,
+      },
+    });
+  }
+
+  if (format === "pdf") {
+    const { buildReportPdf } = await import("@/lib/exports/report-pdf");
+    const title = `${ctx.tenant.name} - ${type.replace(/_/g, " ")} (${from} to ${to})`;
+    const { shopLogoForPdf } = await import("@/lib/pdf/image-helper");
+    const pdf = await buildReportPdf(
+      rows as Array<Record<string, unknown>>,
+      title,
+      await shopLogoForPdf(ctx.tenant.brand_config)
+    );
+    return new NextResponse(new Uint8Array(pdf), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${type}-${from}-to-${to}.pdf"`,
       },
     });
   }

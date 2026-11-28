@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import type { TierKey } from "@/lib/constants/saas";
 import type { BranchRow } from "@/types/database";
 import { DashboardOrganisationClient, type OrgProfileSummary } from "./_client";
@@ -75,19 +76,28 @@ export default async function DashboardOrganisationPage({
     }
   );
 
+  const desktop = isDesktopMode();
+
   return (
-    <DashboardOrganisationClient
-      tenant={ctx.tenant}
-      userRole={ctx.user.role}
-      initialTab={initialTab}
-      permissions={ctx.permissions}
-      branches={data.branches}
-      profiles={data.profiles}
-      profileBranches={data.profileBranches}
-      resets={data.resets}
-      rolePermRows={data.perms}
-      canCreateBranch={canAccess(ctx, "settings.tax_and_hsn", { isMutation: true }).allowed}
-      canCreateStaff={canAccess(ctx, "staff.create", { isMutation: true }).allowed}
-    />
+    <div className="space-y-4">
+      {desktop && (
+        <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950">
+          <strong>Desktop Offline Multi-Branch Mode:</strong> You can add multiple branches or godowns here and track separate stock, staff logins, and transfers on <strong>this PC 100% offline</strong>. Live syncing between separate computers in different locations requires Wi-Fi / Internet (Cloud Sync plan).
+        </div>
+      )}
+      <DashboardOrganisationClient
+        tenant={ctx.tenant}
+        userRole={ctx.user.role}
+        initialTab={initialTab}
+        permissions={ctx.permissions}
+        branches={data.branches}
+        profiles={data.profiles}
+        profileBranches={data.profileBranches}
+        resets={data.resets}
+        rolePermRows={data.perms}
+        canCreateBranch={canAccess(ctx, "settings.tax_and_hsn", { isMutation: true }).allowed}
+        canCreateStaff={canAccess(ctx, "staff.create", { isMutation: true }).allowed}
+      />
+    </div>
   );
 }

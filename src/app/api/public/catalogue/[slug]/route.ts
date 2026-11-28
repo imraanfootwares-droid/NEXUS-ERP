@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { query, withTenantTx } from "@/lib/db";
-import { isConfigured } from "@/lib/env";
+import { isConfigured, isDesktopMode } from "@/lib/env";
+import { mapInBatches } from "@/lib/async";
 import { fetchImageForPdf } from "@/lib/pdf/image-helper";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import type { BrandConfig, PriceDisplayMode, StorefrontConfig } from "@/types/database";
@@ -98,6 +99,9 @@ export async function GET(
     }
   );
 
+  // Cloudflare limits how long a page may take; the Windows app prints every product.
+  const listed = isDesktopMode() ? pRes.rows : pRes.rows.slice(0, 150);
+
   // Convert tenant logo & product images (WebP -> JPEG/PNG data URI) in parallel
   // so @react-pdf/renderer always embeds every photo cleanly.
   const logoRaw =
@@ -105,16 +109,14 @@ export async function GET(
     (extra.brandConfig?.logo_key ? getPublicAssetUrl(extra.brandConfig.logo_key) : null);
   const [logoDataUri, productImages] = await Promise.all([
     fetchImageForPdf(logoRaw, { format: "png", maxDim: 160 }),
-    Promise.all(
-      pRes.rows.slice(0, 150).map(async (r) => {
-        if (!r.primary_image_key) return null;
-        const thumbUrl = getPublicAssetUrl(deriveThumbKey(r.primary_image_key));
-        const converted = await fetchImageForPdf(thumbUrl, { format: "jpeg", maxDim: 420 });
-        if (converted) return converted;
-        const fullUrl = getPublicAssetUrl(r.primary_image_key);
-        return fetchImageForPdf(fullUrl, { format: "jpeg", maxDim: 420 });
-      })
-    ),
+    mapInBatches(listed, 16, async (r) => {
+      if (!r.primary_image_key) return null;
+      const thumbUrl = getPublicAssetUrl(deriveThumbKey(r.primary_image_key));
+      const converted = await fetchImageForPdf(thumbUrl, { format: "jpeg", maxDim: 420 });
+      if (converted) return converted;
+      const fullUrl = getPublicAssetUrl(r.primary_image_key);
+      return fetchImageForPdf(fullUrl, { format: "jpeg", maxDim: 420 });
+    }),
   ]);
 
   const showSizes = cfg?.show_sizes ?? true;
@@ -123,7 +125,10 @@ export async function GET(
   const showCartonInfo = cfg?.show_carton_info ?? true;
 
   const origin = request.nextUrl.origin;
-  const catalogueUrl = `${origin}/s/${tenant.slug}`;
+  // Without the website, the printed link opens the online copy of this catalogue.
+  const catalogueUrl = isDesktopMode()
+    ? undefined
+    : `${origin}/s/${tenant.slug}${tenant.website_enabled ? "" : "/catalogue"}`;
 
   const { renderCataloguePdfBuffer } = await import("@/lib/pdf/documents");
   const pdf = await renderCataloguePdfBuffer({
@@ -134,7 +139,7 @@ export async function GET(
     whatsapp: cfg?.whatsapp_number || "",
     catalogueUrl,
     priceLabel: priceMode === "wholesale" ? "Wholesale" : priceMode === "hide" ? "Hide" : "Retail",
-    items: pRes.rows.slice(0, 150).map((r, idx) => {
+    items: listed.map((r, idx) => {
       const meta = extra.metaMap.get(r.product_id);
       const sizesList = showSizes && meta?.sizes?.length ? meta.sizes.slice(0, 8).join(", ") : undefined;
       return {
@@ -156,7 +161,8 @@ export async function GET(
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${tenant.slug}-catalogue.pdf"`,
-      "Cache-Control": "public, s-maxage=300, max-age=300, stale-while-revalidate=600",
+      // On this PC a changed price or photo must show in the very next download.
+      "Cache-Control": isDesktopMode() ? "no-store" : "public, s-maxage=300, max-age=300, stale-while-revalidate=600",
     },
   });
 }

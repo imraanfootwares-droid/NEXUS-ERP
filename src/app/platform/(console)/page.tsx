@@ -40,14 +40,14 @@ export default async function PlatformOverviewPage() {
       created_at: string;
       feature_overrides: Record<string, boolean>;
     }>(
-      "SELECT id, name, slug, vertical_key, tier, status, max_users, storage_used_bytes, max_storage_mb, created_at, feature_overrides FROM public.tenants ORDER BY created_at DESC"
+      "SELECT id, name, slug, vertical_key, tier, status, max_users, storage_used_bytes, max_storage_mb, created_at, feature_overrides FROM public.tenants WHERE deleted_at IS NULL ORDER BY created_at DESC"
     );
     const usersRes = await client.query<{
       tenant_id: string | null;
       role: string;
       is_active: boolean;
       created_at: string;
-    }>("SELECT tenant_id, role, is_active, created_at FROM public.profiles WHERE is_platform_admin = false");
+    }>("SELECT tenant_id, role, is_active, created_at FROM public.profiles WHERE is_platform_admin = false AND deleted_at IS NULL");
     const resetsRes = await client.query<{
       id: string;
       user_id: string;
@@ -74,6 +74,9 @@ export default async function PlatformOverviewPage() {
       created_at: string;
     }>("SELECT id, action, entity_type, created_at FROM public.audit_logs ORDER BY created_at DESC LIMIT 20");
     const trendRes = await client.query<TrendBucketRow>(trendBucketsSql(false));
+    const kycRes = await client.query<{ n: number }>(
+      "SELECT COUNT(*)::int AS n FROM public.tenants WHERE deleted_at IS NULL AND kyc_status = 'pending'"
+    );
 
     return {
       tenants: tenantsRes.rows,
@@ -81,6 +84,7 @@ export default async function PlatformOverviewPage() {
       resets: resetsRes.rows,
       audits: auditsRes.rows,
       trend: buildTrendSeries(trendRes.rows),
+      waitingApproval: Number(kycRes.rows[0]?.n ?? 0),
     };
   });
 
@@ -127,6 +131,7 @@ export default async function PlatformOverviewPage() {
       totalStorageMb={(totalBytes / (1024 * 1024)).toFixed(1)}
       featureCoverage={featureCoverage}
       audits={data.audits}
+      waitingApproval={data.waitingApproval}
       resetQueueSlot={
         data.resets.length > 0 ? <PasswordResetQueueCard requests={data.resets} /> : null
       }

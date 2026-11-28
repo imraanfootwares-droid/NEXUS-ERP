@@ -165,7 +165,8 @@ export function StockHubClient({
   const [supplierId, setSupplierId] = useState("");
   const [uom, setUom] = useState(uoms[0] || "Pair");
   const [hsnCode, setHsnCode] = useState("6403");
-  const [gstRate, setGstRate] = useState(0);
+  // Starts at the rate of the HSN code shown, never 0: a product saved at 0% would be billed without GST.
+  const [gstRate, setGstRate] = useState(() => Number(hsnList.find((h) => h.code === "6403")?.default_gst_rate ?? 5));
   const [costPrice, setCostPrice] = useState(0);
   const [mrp, setMrp] = useState(0);
   const [sellingPrice, setSellingPrice] = useState(0);
@@ -1052,7 +1053,7 @@ export function StockHubClient({
 
       {section === "labels" && (
         <BarcodeLabelSheet
-          items={uniqueVariantsForLabels.slice(0, 60).map((v) => ({
+          items={uniqueVariantsForLabels.map((v) => ({
             sku: v.sku,
             barcode: v.barcode || v.sku,
             productName: v.product_name,

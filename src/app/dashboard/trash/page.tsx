@@ -2,9 +2,11 @@ import { Lock } from "lucide-react";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import { purgeExpiredTrashForTenant, type TrashItemRow } from "@/lib/trash/service";
 import { Card, CardContent } from "@/components/ui/primitives";
 import { TrashClient } from "./_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -58,9 +60,9 @@ export default async function TrashPage() {
         `SELECT id, tenant_id, entity_type, entity_id, title, subtitle,
                 amount::text, deleted_by_name, deleted_at, expires_at
          FROM public.trash_items
-         WHERE tenant_id = $1 AND expires_at > now()
+         WHERE tenant_id = $1 ${isDesktopMode() ? "" : "AND expires_at > now()"}
          ORDER BY deleted_at DESC
-         LIMIT 100`,
+         LIMIT ${historyLimit(5000)}`,
         [ctx.tenant!.id]
       );
 
@@ -77,10 +79,12 @@ export default async function TrashPage() {
       <div>
         <h1>Trash</h1>
         <p className="mt-0.5 text-[12.5px] text-[#77777d]">
-          Deleted bills, purchases, and expenses stay here for 15 days and then clear automatically.
+          {isDesktopMode()
+            ? "Deleted bills, purchases, and expenses stay on this PC until you empty Trash."
+            : "Deleted bills, purchases, and expenses stay here for 15 days and then clear automatically."}
         </p>
       </div>
-      <TrashClient items={items} />
+      <TrashClient items={items} keepForever={isDesktopMode()} />
     </div>
   );
 }

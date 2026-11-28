@@ -10,14 +10,20 @@ const CONTENT: Record<string, { ext: string; type: string }> = {
 
 export const isExportFormat = (format: string) => format in CONTENT;
 
-export async function exportResponse(sheets: ExportSheet[], format: string, name: string, title: string) {
+export async function exportResponse(
+  sheets: ExportSheet[],
+  format: string,
+  name: string,
+  title: string,
+  logo: string | null = null
+) {
   const now = new Date();
   const body =
     format === "xlsx"
       ? buildWorkbook(sheets)
       : format === "csv"
       ? buildCsvZip(sheets)
-      : await buildExportPdf(sheets, title, now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }));
+      : await buildExportPdf(sheets, title, now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }), { logo });
   const { ext, type } = CONTENT[format]!;
   const safeName = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nexus";
   const stamp = new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 16).replace(/[T:]/g, "-");

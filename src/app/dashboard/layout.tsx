@@ -1,21 +1,51 @@
 import React from "react";
 import { redirect } from "next/navigation";
 import { AccessBlockedScreen } from "@/components/access/access-blocked-screen";
+import { WindowsAppOnlyScreen } from "@/components/access/windows-app-only-screen";
+import { MustChangePasswordModal } from "@/components/auth/must-change-password-modal";
 import { ErpShell } from "@/components/erp/erp-shell";
+import { DesktopUpdateBanner } from "@/components/licensing/desktop-update-banner";
+import { LicenseBanner } from "@/components/licensing/license-banner";
+import { LicenseLockScreen } from "@/components/licensing/license-lock-screen";
+import { TermsGate } from "@/components/legal/terms-gate";
+import { needsAcceptance } from "@/lib/legal/acceptance";
 import { getBranchScope } from "@/lib/auth/active-branch";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { getDesktopLicenseStatus } from "@/lib/licensing/store";
+import { formatSupportContactSummary, getPlatformSupportConfig } from "@/lib/platform/support-config";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const desktopLicense = getDesktopLicenseStatus();
+  if (desktopLicense?.locked) {
+    if (desktopLicense.reason === "no_license") redirect("/license-lock");
+    return <LicenseLockScreen initial={desktopLicense} />;
+  }
+
   const ctx = await getServerSessionContext();
   if (!ctx) redirect("/login");
   if (!ctx.tenant) redirect("/platform");
   if (ctx.tenant.status === "suspended" && !ctx.impersonation) {
     redirect("/suspended");
   }
+  if (ctx.tenant.kyc_status && ctx.tenant.kyc_status !== "approved" && !ctx.impersonation) {
+    redirect("/kyc-pending");
+  }
 
   if (ctx.accessBlock) {
     return <AccessBlockedScreen block={ctx.accessBlock} tenantId={ctx.tenant.id} userId={ctx.user.id} />;
+  }
+
+  if (ctx.wrongApp) {
+    const support = await getPlatformSupportConfig();
+    return (
+      <WindowsAppOnlyScreen businessName={ctx.tenant.name} contactLine={formatSupportContactSummary(support)} />
+    );
+  }
+
+  // The business owner is the one who agrees to the terms, once per version.
+  if (ctx.user.role === "owner" && !ctx.impersonation && (await needsAcceptance(ctx.tenant.id))) {
+    return <TermsGate businessName={ctx.tenant.name} />;
   }
 
   const scope = await getBranchScope(ctx);
@@ -59,14 +89,21 @@ export default async function DashboardLayout({ children }: { children: React.Re
   }
 
   return (
-    <ErpShell
-      ctx={ctx}
-      lowStockCount={lowStockCount}
-      newEnquiryCount={newEnquiryCount}
-      branchOptions={scope.allowed}
-      initialBranchId={scope.activeId}
-    >
-      {children}
-    </ErpShell>
+    <>
+      {desktopLicense ? <DesktopUpdateBanner /> : null}
+      {desktopLicense ? <LicenseBanner initial={desktopLicense} /> : null}
+      {ctx.user.must_change_password && !ctx.impersonation ? (
+        <MustChangePasswordModal open userName={ctx.user.full_name} />
+      ) : null}
+      <ErpShell
+        ctx={ctx}
+        lowStockCount={lowStockCount}
+        newEnquiryCount={newEnquiryCount}
+        branchOptions={scope.allowed}
+        initialBranchId={scope.activeId}
+      >
+        {children}
+      </ErpShell>
+    </>
   );
 }

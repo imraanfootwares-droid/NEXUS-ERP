@@ -135,7 +135,7 @@ export function PurchaseBillDialog({
   const [npGst, setNpGst] = useState("5");
   const [npSaving, setNpSaving] = useState(false);
 
-  // Optimized Physical Bill Photo Attachment + Free AI Scanner state
+  // Optimized Physical Bill Photo Attachment + AI Scanner state
   const [billImgKey, setBillImgKey] = useState<string | null>(null);
   const [billImgPreview, setBillImgPreview] = useState<string | null>(null);
   const [billImgSizeKb, setBillImgSizeKb] = useState<number | null>(null);
@@ -210,7 +210,7 @@ export function PurchaseBillDialog({
       setBillImgKey(uploaded.key || null);
       setBillImgPreview(uploaded.previewUrl);
       setBillImgSizeKb(uploaded.sizeKb);
-      toast.success(`Bill photo optimized (${uploaded.sizeKb} KB WebP) and attached!`);
+      toast.success(`Bill photo optimized (${uploaded.sizeKb} KB) and attached!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not attach bill photo.");
     } finally {
@@ -418,7 +418,7 @@ export function PurchaseBillDialog({
         }}
         className="space-y-4"
       >
-        {/* Free AI Physical Bill Scanner (Tier 3+ or Super Admin On-Demand Unlock) */}
+        {/* AI-Assisted Bill Scanner (Tier 3+ or Super Admin On-Demand Unlock) */}
         {aiScannerEnabled ? (
           <PurchaseBillAiScanner
             supplierName={supplierName}
@@ -429,7 +429,7 @@ export function PurchaseBillDialog({
           />
         ) : (
           <div className="rounded-xl border border-dashed border-[#d4d4d8] bg-[#fafafa] px-3.5 py-2.5 text-[11.5px] text-[#77777d]">
-            <strong className="text-[#171717]">Free AI Physical Bill Scanner</strong> is included on <strong>Tier 3 &amp; Tier 4</strong> (or ask Platform Admin to unlock it on your plan).
+            <strong className="text-[#171717]">AI-Assisted Bill Scanner</strong> is included on <strong>Tier 3 &amp; Tier 4</strong> (or ask Platform Admin to unlock it on your plan).
           </div>
         )}
 
@@ -456,8 +456,8 @@ export function PurchaseBillDialog({
                 </p>
                 <p className="text-[11px] text-[#77777d]">
                   {billImgPreview
-                    ? `Optimized & ready (${billImgSizeKb ?? "~120"} KB WebP) — saved with this bill so you can view it anytime.`
-                    : "Auto-compressed to crisp WebP (~100 KB) so you can view the original paper bill in the ledger anytime."}
+                    ? `Optimized & ready (${billImgSizeKb ?? "~120"} KB) — saved with this bill so you can view it anytime.`
+                    : "Auto-compressed to a small, clear photo (~100 KB) so you can view the original paper bill in the ledger anytime."}
                 </p>
               </div>
             </div>

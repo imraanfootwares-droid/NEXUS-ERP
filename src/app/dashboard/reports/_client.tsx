@@ -32,7 +32,7 @@ export function ReportsAndDayEndClient({
   const today = new Date().toISOString().slice(0, 10);
   const [from, setFrom] = useState(today.slice(0, 8) + "01");
   const [to, setTo] = useState(today);
-  const [format, setFormat] = useState<"xlsx" | "csv">("xlsx");
+  const [format, setFormat] = useState<"xlsx" | "csv" | "pdf">("xlsx");
 
   const [editExpId, setEditExpId] = useState<string | null>(null);
   const [expBranch, setExpBranch] = useState(branches[0]?.id ?? "");
@@ -75,9 +75,10 @@ export function ReportsAndDayEndClient({
               <div><Label>To Date</Label><Input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div>
               <div>
                 <Label>Format</Label>
-                <Select value={format} onChange={(e) => setFormat(e.target.value as "xlsx" | "csv")}>
+                <Select value={format} onChange={(e) => setFormat(e.target.value as "xlsx" | "csv" | "pdf")}>
                   <option value="xlsx">Excel (.xlsx)</option>
                   <option value="csv">CSV (.csv)</option>
+                  <option value="pdf">PDF (.pdf)</option>
                 </Select>
               </div>
             </div>

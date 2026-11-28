@@ -29,8 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { createOrFinalizeInvoiceAction, searchCustomersForBillingAction } from "@/actions/billing";
-import { updateFinalizedInvoiceAction } from "@/actions/bill-revisions";
+import { saveBillAction, searchCustomersForBillingAction } from "@/actions/billing";
 import { InvoiceRenderer } from "@/components/billing/invoice-renderer";
 import { fileToLogoPngDataUrl, LOGO_HIDE_SENTINEL, resolveEffectiveLogoUrl } from "@/lib/storage/logo-data-url";
 import {
@@ -38,7 +37,7 @@ import {
   resolveSellerProfile,
   selectTemplateForBill,
 } from "@/lib/billing/seller-profile";
-import { PosProductCard, QtyStepper, money } from "@/components/billing/pos-parts";
+import { DecimalInput, GstRateBoxes, GstSplit, LineGst, PosProductCard, QtyStepper, money } from "@/components/billing/pos-parts";
 import { normalizeGstin, normalizePhone } from "@/lib/billing/walk-in-identity";
 import { readCachedBlock } from "@/lib/offline/access-block";
 import { GstinInput, SizeRunQuickFill } from "@/components/ui/dynamic-fields";
@@ -47,7 +46,9 @@ import { Paged } from "@/components/ui/pagination";
 import { Segmented } from "@/components/ui/spark";
 import { INDIAN_STATES } from "@/lib/constants/saas";
 import { calculateInvoiceGst } from "@/lib/gst/calculator";
+import { BUYER_DETAILS_FROM } from "@/lib/gst/summary";
 import { getIndianFyCode } from "@/lib/catalog/verticals";
+import { canReachServer, isLocalDesktopApp } from "@/lib/offline/connectivity";
 import {
   allocateNextOfflineInvoiceNumber,
   enqueueOutbox,
@@ -86,6 +87,8 @@ export interface PosVariantItem {
   mrp: number;
   stock_qty: number;
   thumb_url?: string | null;
+  /** The unit the product is sold in, printed beside the quantity. */
+  uom?: string | null;
 }
 
 interface CartLine {
@@ -105,6 +108,12 @@ type QuickPayMode = "cash" | "upi" | "card";
 const PAY_LABEL: Record<QuickPayMode, string> = { cash: "Cash", upi: "UPI", card: "Card" };
 const PAY_ICON = { cash: Banknote, upi: QrCode, card: CreditCard } as const;
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** "Sandal (8 / Black)", or just the name when a product has no sizes or colours. */
+function withAttributes(name: string, attributes: Record<string, unknown> | null | undefined): string {
+  const values = Object.values(attributes ?? {}).filter(Boolean).join(" / ");
+  return values ? `${name} (${values})` : name;
+}
 
 export function PosTerminal({
   tenant,
@@ -245,6 +254,8 @@ export function PosTerminal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSyncRef = useRef<string>(new Date().toISOString());
   const submitLockRef = useRef(false);
+  // One key per distinct bill, so retrying a failed save can never create the bill twice.
+  const billKeyRef = useRef<{ bill: string; key: string } | null>(null);
   const initialBranchRef = useRef<string>(startBranchId);
 
   const posUi = tenant.brand_config?.pos_ui ?? {
@@ -304,7 +315,7 @@ export function PosTerminal({
   // Debounced server-side customer search (handles 1,000+ customers cleanly)
   useEffect(() => {
     if (!customerSidebarOpen || !crmEnabled) return;
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (!canReachServer()) return;
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
@@ -347,7 +358,7 @@ export function PosTerminal({
     if (!branchId) return;
     (async () => {
       const existingDev = await getDeviceState(tenant.id, branchId).catch(() => undefined);
-      if (!existingDev && navigator.onLine) {
+      if (!existingDev && canReachServer()) {
         const res = await fetch("/api/sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -359,7 +370,7 @@ export function PosTerminal({
         }
       }
 
-      if (navigator.onLine) {
+      if (canReachServer()) {
         let currentVars = variants;
         if (branchId !== initialBranchRef.current) {
           const syncRes = await fetch(`/api/sync?branch_id=${branchId}`).catch(() => null);
@@ -418,7 +429,7 @@ export function PosTerminal({
   // so Neon Postgres scales to zero between customers instead of waking every 2 mins.
   useEffect(() => {
     const syncIfStale = () => {
-      if (document.visibilityState !== "visible" || !navigator.onLine || !branchId) return;
+      if (document.visibilityState !== "visible" || !canReachServer() || !branchId) return;
       const elapsedMs = Date.now() - new Date(lastSyncRef.current).getTime();
       if (Number.isFinite(elapsedMs) && elapsedMs < 5 * 60_000) return;
       fetch(`/api/sync?branch_id=${branchId}&since=${encodeURIComponent(lastSyncRef.current)}`)
@@ -477,7 +488,17 @@ export function PosTerminal({
       : 0;
   const creditBalance = Number(selectedCustomer?.credit_balance ?? 0) + originalCreditForCustomer;
   const appliedCredit = Math.min(creditRedeem, creditBalance, gstCalc.grand_total);
-  const payable = round2(Math.max(0, gstCalc.grand_total - appliedCredit));
+  // Money already on the bill by a method this screen has no box for (bank transfer) stays on it.
+  const otherReceived = isEditingFinalized
+    ? (draftToEdit?.payments ?? []).filter((p) => !["cash", "upi", "card"].includes(p.mode))
+    : [];
+  const otherPaid = round2(
+    Math.min(
+      otherReceived.reduce((sum, p) => sum + Number(p.amount || 0), 0),
+      Math.max(0, gstCalc.grand_total - appliedCredit)
+    )
+  );
+  const payable = round2(Math.max(0, gstCalc.grand_total - appliedCredit - otherPaid));
   const payModes = (["cash", "upi", "card"] as const).filter(
     (m) => !posUi.quick_pay_modes?.length || posUi.quick_pay_modes.includes(m)
   );
@@ -490,8 +511,9 @@ export function PosTerminal({
   // Cash above the bill is change to hand back, so it is never recorded as revenue.
   const recordedCash = round2(Math.min(payAmounts.cash, Math.max(0, payable - digitalPaid)));
   const changeDue = round2(payAmounts.cash - recordedCash);
-  const paidAmount = round2(recordedCash + payAmounts.upi + payAmounts.card);
-  const balanceDue = round2(Math.max(0, payable - paidAmount));
+  const counterPaid = round2(recordedCash + payAmounts.upi + payAmounts.card);
+  const paidAmount = round2(counterPaid + otherPaid);
+  const balanceDue = round2(Math.max(0, payable - counterPaid));
 
   const editPayment = (mode: QuickPayMode, amount: number) => {
     // Typing into another method splits the bill: the full-payment method keeps the remainder.
@@ -509,7 +531,9 @@ export function PosTerminal({
   }, [cart]);
   const itemCount = cart.reduce((sum, c) => sum + c.qty, 0);
 
-  /** Never block billing when physical stock exceeds system stock; warn only. */
+  /** Whether the shop allows a bill for more than the system stock (a Settings choice). */
+  const beyondStockAllowed = Boolean(tenant.tax_config.allow_negative_stock);
+  /** Never block adding to the bill; warn only. The server applies the shop's setting on saving. */
   const stockLimit = (_v: PosVariantItem): number | undefined => undefined;
 
   const priceFor = (v: PosVariantItem, customer: CustomerRow | null = selectedCustomer) =>
@@ -530,10 +554,11 @@ export function PosTerminal({
     const heldOnBill = originalQtyByVariant.get(v.variant_id) ?? 0;
     const available = Math.max(0, Number(v.stock_qty) + heldOnBill);
     if (stockEnabled && qty > available) {
+      const stock = available === 0 ? `${v.sku} shows 0 stock` : `Only ${available} of ${v.sku} in stock`;
       toast.warning(
-        available === 0
-          ? `${v.sku} shows 0 stock in system — billing ${qty} anyway.`
-          : `Only ${available} in system for ${v.sku} — billing ${qty} anyway.`
+        beyondStockAllowed
+          ? `${stock} — billing ${qty} anyway.`
+          : `${stock}. Add stock first, or allow billing beyond stock in Settings.`
       );
     }
     setCart((prev) => {
@@ -545,7 +570,7 @@ export function PosTerminal({
         {
           key: v.variant_id,
           variant_id: v.variant_id,
-          product_name: `${v.product_name} (${Object.values(v.attributes).join(" / ")})`,
+          product_name: withAttributes(v.product_name, v.attributes),
           sku: v.sku,
           hsn_code: v.hsn_code,
           qty,
@@ -613,6 +638,7 @@ export function PosTerminal({
   };
 
   const resetBill = () => {
+    billKeyRef.current = null;
     setCart([]);
     setBillDiscVal(0);
     setCreditRedeem(0);
@@ -642,6 +668,15 @@ export function PosTerminal({
     const limit = v ? stockLimit(v) : undefined;
     return limit !== undefined && c.qty > limit;
   });
+  const gstBill = invoiceType === "sale" && taxMode !== "none" && gstCalc.items.some((i) => i.gst_rate > 0);
+  // A large sale to someone without a GST number must say who and where they are (rule 46).
+  const buyerName = walkInName.trim() || selectedCustomer?.name || "";
+  const buyerNeeded =
+    gstBill &&
+    gstCalc.taxable_amount >= BUYER_DETAILS_FROM &&
+    !(walkInGstin.trim() || selectedCustomer?.gstin) &&
+    (!buyerName || buyerName === "Walk-In Customer" || !(walkInAddress.trim() || selectedCustomer?.address));
+  const missingHsn = gstBill && cart.some((c) => (c.hsn_code ?? "").replace(/\D/g, "").length < 4);
   const finalizeBlock =
     cart.length === 0
       ? "Add at least one item."
@@ -651,6 +686,8 @@ export function PosTerminal({
       ? "Reduce items that are over available stock."
       : digitalOverpaid
       ? "UPI and card are more than the bill amount."
+      : buyerNeeded
+      ? "A GST bill of ₹50,000 or more needs the buyer's name and billing address (open GST & delivery), or their GST number."
       : null;
 
   const filteredVariants = useMemo(() => {
@@ -763,15 +800,19 @@ export function PosTerminal({
     if (submitLockRef.current) return;
     submitLockRef.current = true;
     setSubmitting(true);
-    const idempotencyKey = crypto.randomUUID();
+    let otherLeft = otherPaid;
     const payments: Array<{ mode: PaymentMode; amount: number }> = [
       { mode: "cash", amount: recordedCash },
       { mode: "upi", amount: payAmounts.upi },
       { mode: "card", amount: payAmounts.card },
+      ...otherReceived.map((p) => {
+        const amount = round2(Math.min(Number(p.amount || 0), otherLeft));
+        otherLeft = round2(otherLeft - amount);
+        return { mode: p.mode as PaymentMode, amount };
+      }),
     ];
 
-    const payload = {
-      idempotency_key: idempotencyKey,
+    const bill = {
       draft_id: draftToEdit?.id ?? null,
       is_draft: isDraft,
       branch_id: branchId,
@@ -816,9 +857,13 @@ export function PosTerminal({
       items: gstCalc.items,
       payments,
     };
+    const billJson = JSON.stringify(bill);
+    if (billKeyRef.current?.bill !== billJson) billKeyRef.current = { bill: billJson, key: crypto.randomUUID() };
+    const idempotencyKey = billKeyRef.current.key;
+    const payload = { idempotency_key: idempotencyKey, ...bill };
 
     try {
-      if (!navigator.onLine && !isDraft) {
+      if (!canReachServer() && !isDraft) {
         const fy = getIndianFyCode();
         const alloc = await allocateNextOfflineInvoiceNumber(tenant.id, branchId, fy);
         await enqueueOutbox({
@@ -836,19 +881,22 @@ export function PosTerminal({
         return;
       }
 
-      if (isEditingFinalized && draftToEdit?.id) {
-        const updatedId = await updateFinalizedInvoiceAction(draftToEdit.id, payload);
-        toast.success(`Bill ${draftToEdit.invoice_number || ""} updated! Stock, balance & edit history saved.`);
-        router.push(`/dashboard/billing/${updatedId}/print`);
+      const editId = isEditingFinalized ? draftToEdit?.id : null;
+      const res = await saveBillAction(payload, editId);
+      if (!res.ok) {
+        toast.error(res.error, { duration: 10000 });
         return;
       }
-
-      const invoiceId = await createOrFinalizeInvoiceAction(payload);
+      if (editId) {
+        toast.success(`Bill ${draftToEdit?.invoice_number || ""} updated! Stock, balance & edit history saved.`);
+        router.push(`/dashboard/billing/${res.id}/print`);
+        return;
+      }
       toast.success(isDraft ? "Draft saved." : "Invoice finalized!");
       resetBill();
-      router.push(isDraft ? "/dashboard/billing" : `/dashboard/billing/${invoiceId}/print`);
+      router.push(isDraft ? "/dashboard/billing" : `/dashboard/billing/${res.id}/print`);
     } catch (err) {
-      if (!isDraft && err instanceof Error && err.message.toLowerCase().includes("fetch")) {
+      if (!isDraft && !isLocalDesktopApp() && err instanceof Error && err.message.toLowerCase().includes("fetch")) {
         const fy = getIndianFyCode();
         const alloc = await allocateNextOfflineInvoiceNumber(tenant.id, branchId, fy);
         await enqueueOutbox({
@@ -1195,6 +1243,7 @@ export function PosTerminal({
                         {money(c.unit_price)} each
                         {posUi.show_hsn_col ? ` · HSN ${c.hsn_code || "—"} · GST ${gstCalc.items[idx]?.gst_rate ?? c.fallback_gst_rate}%` : ""}
                       </p>
+                      {invoiceType === "sale" && gstCalc.items[idx] ? <LineGst line={gstCalc.items[idx]} supply={gstCalc.supply_type} /> : null}
                     </div>
                     <span className="shrink-0 font-mono text-[14px] font-semibold text-[#171717]">{money(lineNet)}</span>
                   </div>
@@ -1203,23 +1252,12 @@ export function PosTerminal({
                       <QtyStepper value={c.qty} max={limit} label={c.product_name} onChange={(q) => setLineQty(c.key, q)} />
                       <label className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-[#55555b]" title="Edit price per piece">
                         <span>₹</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
+                        <DecimalInput
                           aria-label={`Unit price for ${c.product_name}`}
-                          value={String(c.unit_price)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => {
-                            const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                            const parsed = Number(cleaned);
-                            if (cleaned === "" || Number.isFinite(parsed)) {
-                              setCart((prev) =>
-                                prev.map((it) =>
-                                  it.key === c.key ? { ...it, unit_price: cleaned === "" ? 0 : Math.max(0, parsed) } : it
-                                )
-                              );
-                            }
-                          }}
+                          value={c.unit_price}
+                          onValue={(price) =>
+                            setCart((prev) => prev.map((it) => (it.key === c.key ? { ...it, unit_price: price } : it)))
+                          }
                           className="h-6 w-16 bg-transparent text-right font-mono text-xs font-semibold text-[#171717] focus:outline-none"
                         />
                         <span className="text-[10px] text-[#77777d]">/pc</span>
@@ -1260,48 +1298,30 @@ export function PosTerminal({
                           className="h-6 w-14 bg-transparent text-right font-mono text-xs font-medium text-[#171717] focus:outline-none"
                         />
                       </label>
-                      <label className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-[#55555b]" title="Edit GST percentage">
-                        <span className="text-[10px] text-[#77777d]">GST</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          aria-label={`GST percentage for ${c.product_name}`}
-                          value={String(c.custom_gst ? c.fallback_gst_rate : gstCalc.items[idx]?.gst_rate ?? c.fallback_gst_rate)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => {
-                            const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                            const parsed = Number(cleaned);
-                            if (cleaned === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 40)) {
-                              setCart((prev) =>
-                                prev.map((it) =>
-                                  it.key === c.key
-                                    ? {
-                                        ...it,
-                                        fallback_gst_rate: cleaned === "" ? 0 : parsed,
-                                        custom_gst: true,
-                                      }
-                                    : it
-                                )
-                              );
-                            }
-                          }}
-                          className="h-6 w-10 bg-transparent text-right font-mono text-xs font-semibold text-[#171717] focus:outline-none"
+                      {invoiceType === "sale" && taxMode !== "none" ? (
+                        <GstRateBoxes
+                          name={c.product_name}
+                          rate={c.custom_gst ? c.fallback_gst_rate : gstCalc.items[idx]?.gst_rate ?? c.fallback_gst_rate}
+                          supply={gstCalc.supply_type}
+                          onRate={(rate) =>
+                            setCart((prev) =>
+                              prev.map((it) =>
+                                it.key === c.key ? { ...it, fallback_gst_rate: rate, custom_gst: true } : it
+                              )
+                            )
+                          }
                         />
-                        <span className="text-[10px] text-[#77777d]">%</span>
-                      </label>
+                      ) : null}
                     </div>
                     {discountsEnabled && lineDiscOpen ? (
                       <label className="flex items-center gap-1.5 text-[11px] text-[#77777d]">
                         Discount ₹
-                        <input
-                          type="text"
-                          inputMode="decimal"
+                        <DecimalInput
                           placeholder="0"
-                          value={c.line_discount_amount || ""}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => {
-                            const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                            const d = Math.min(lineGross, Math.max(0, Number(cleaned) || 0));
+                          blankWhenZero
+                          value={c.line_discount_amount}
+                          onValue={(typed) => {
+                            const d = Math.min(lineGross, typed);
                             setCart((prev) => prev.map((it) => (it.key === c.key ? { ...it, line_discount_amount: d } : it)));
                           }}
                           className="h-7 w-16 rounded-md bg-white px-2 text-right font-mono text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.1)] focus:shadow-[0_0_0_1px_#171717] focus:outline-none"
@@ -1375,19 +1395,13 @@ export function PosTerminal({
                 setBillDiscVal(0);
               }}
             />
-            <Input
+            <DecimalInput
               aria-label={billDiscType === "flat" ? "Discount in rupees" : "Discount percent"}
-              type="text"
-              inputMode="decimal"
               placeholder="0"
-              value={billDiscVal || ""}
-              onFocus={(e) => e.currentTarget.select()}
-              onChange={(e) => {
-                const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                const raw = Math.max(0, Number(cleaned) || 0);
-                setBillDiscVal(billDiscType === "percent" ? Math.min(100, raw) : raw);
-              }}
-              className="flex-1 font-mono"
+              blankWhenZero
+              value={billDiscVal}
+              onValue={(raw) => setBillDiscVal(billDiscType === "percent" ? Math.min(100, raw) : raw)}
+              className="min-h-[40px] w-full flex-1 rounded-lg bg-white px-3 font-mono text-[13px] shadow-[0_0_0_1px_rgba(0,0,0,.1)] focus:shadow-[0_0_0_1px_#171717] focus:outline-none"
             />
           </div>
         </section>
@@ -1409,27 +1423,42 @@ export function PosTerminal({
                     <Icon aria-hidden="true" />
                     {PAY_LABEL[m]}
                   </button>
-                  <input
-                    type="text"
-                    inputMode="decimal"
+                  <DecimalInput
                     aria-label={`${PAY_LABEL[m]} amount`}
-                    value={amount || ""}
+                    value={amount}
+                    blankWhenZero
                     placeholder="0"
-                    onFocus={(e) => e.currentTarget.select()}
-                    onChange={(e) => {
-                      const cleaned = e.target.value.replace(/[^0-9.]/g, "");
-                      editPayment(m, Math.max(0, Number(cleaned) || 0));
-                    }}
+                    onValue={(typed) => editPayment(m, typed)}
                   />
                 </div>
               );
             })}
           </div>
+          {otherPaid > 0 ? (
+            <p className="mt-1.5 text-xs font-medium text-[#52525b]">
+              {money(otherPaid)} already received by bank transfer stays on this bill.
+            </p>
+          ) : null}
+          {invoiceType === "sale" && taxMode !== "none" && gstCalc.items.some((i) => i.gst_rate === 0) ? (
+            <p className="mt-1.5 text-xs font-medium text-amber-700">
+              Some items on this GST bill are at 0% GST. If that is wrong, change the GST % on the item or the product.
+            </p>
+          ) : null}
+          {missingHsn ? (
+            <p className="mt-1.5 text-xs font-medium text-amber-700">
+              Some items have no HSN code of 4 digits or more. A GST bill to a registered buyer needs it.
+            </p>
+          ) : null}
           {changeDue > 0 ? <p className="mt-1.5 text-xs font-medium text-emerald-700">Return change: {money(changeDue)}</p> : null}
           {digitalOverpaid ? <p className="mt-1.5 text-xs font-medium text-rose-600">UPI and card are more than the bill amount.</p> : null}
           {balanceDue > 0 && !digitalOverpaid ? (
             <p className="mt-1.5 text-xs font-medium text-amber-700">
-              {money(balanceDue)} will stay due{customerId ? " on this customer's account" : ". Select a customer to track it"}
+              {money(balanceDue)} will stay due
+              {customerId
+                ? " on this customer's account"
+                : crmEnabled && (walkInPhoneClean || walkInGstinClean)
+                ? " and the buyer is saved with this phone or GST number"
+                : ". Add the buyer's phone number, or select a customer, to track it"}
             </p>
           ) : null}
         </section>
@@ -1447,19 +1476,23 @@ export function PosTerminal({
   const billFooter = (
     <div className="space-y-2.5 p-[3px] pt-1.5">
       <div className="pos-total">
+        {cart.length > 0 && invoiceType === "sale" && taxMode !== "none" ? (
+          <GstSplit
+            calc={gstCalc}
+            shopState={activeBranch?.state_code ?? "33"}
+            buyerState={effectivePlaceOfSupply}
+            states={INDIAN_STATES}
+            onBuyerState={setWalkInState}
+            onRateForAll={(rate) =>
+              setCart((prev) => prev.map((it) => ({ ...it, fallback_gst_rate: rate, custom_gst: true })))
+            }
+          />
+        ) : null}
         {showBreakdown ? (
           <dl className="ui-page mb-2 space-y-1 border-b border-white/15 pb-2 text-[11.5px] text-white/70">
             <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-mono">{money(gstCalc.subtotal)}</dd></div>
             {gstCalc.discount_amount > 0 ? <div className="flex justify-between"><dt>Discount</dt><dd className="font-mono">−{money(gstCalc.discount_amount)}</dd></div> : null}
             <div className="flex justify-between"><dt>Taxable</dt><dd className="font-mono">{money(gstCalc.taxable_amount)}</dd></div>
-            {gstCalc.supply_type === "intra_state" ? (
-              <>
-                <div className="flex justify-between"><dt>CGST</dt><dd className="font-mono">{money(gstCalc.cgst_amount)}</dd></div>
-                <div className="flex justify-between"><dt>SGST</dt><dd className="font-mono">{money(gstCalc.sgst_amount)}</dd></div>
-              </>
-            ) : (
-              <div className="flex justify-between"><dt>IGST</dt><dd className="font-mono">{money(gstCalc.igst_amount)}</dd></div>
-            )}
             {gstCalc.round_off !== 0 ? <div className="flex justify-between"><dt>Round off</dt><dd className="font-mono">{money(gstCalc.round_off)}</dd></div> : null}
             {appliedCredit > 0 ? <div className="flex justify-between"><dt>Credit used</dt><dd className="font-mono">−{money(appliedCredit)}</dd></div> : null}
           </dl>
@@ -1728,7 +1761,7 @@ export function PosTerminal({
                     next.push({
                       key: hit.variant_id,
                       variant_id: hit.variant_id,
-                      product_name: `${hit.product_name} (${Object.values(hit.attributes).join(" / ")})`,
+                      product_name: withAttributes(hit.product_name, hit.attributes),
                       sku: hit.sku,
                       hsn_code: hit.hsn_code,
                       qty,
@@ -1850,6 +1883,7 @@ export function PosTerminal({
                     placeOfSupply: INDIAN_STATES[effectivePlaceOfSupply]
                       ? `${INDIAN_STATES[effectivePlaceOfSupply]} (${effectivePlaceOfSupply})`
                       : effectivePlaceOfSupply,
+                    supplierStateCode: activeBranch?.state_code,
                     subtotal: gstCalc.subtotal,
                     discountAmount: gstCalc.discount_amount,
                     taxableAmount: gstCalc.taxable_amount,
@@ -1860,6 +1894,7 @@ export function PosTerminal({
                     grandTotal: gstCalc.grand_total,
                     paidAmount,
                     dueAmount: balanceDue,
+                    creditRedeemed: appliedCredit,
                     items: gstCalc.items.map((it) => ({
                       product_name: it.product_name,
                       sku: it.sku,
@@ -1868,6 +1903,10 @@ export function PosTerminal({
                       unit_price: it.unit_price,
                       taxable_value: it.taxable_value,
                       gst_rate: it.gst_rate,
+                      cgst: it.cgst,
+                      sgst: it.sgst,
+                      igst: it.igst,
+                      unit: variants.find((v) => v.variant_id === it.variant_id)?.uom,
                       line_total: it.line_total,
                     })),
                   }}
