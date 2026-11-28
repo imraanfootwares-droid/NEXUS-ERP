@@ -10,6 +10,7 @@ import { loadPartyLedger, type PartyType } from "@/lib/ledger/party-ledger";
 import { PartyActionsBar, type PartyDetails } from "@/components/ledger/party-actions-bar";
 import type { PurchaseCatalogVariant, SizeRatioPreset } from "@/components/ledger/purchase-bill-dialog";
 import { PartyLedgerClient } from "./page-client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -69,7 +70,7 @@ export default async function PartyLedgerPage({
            JOIN public.products p ON p.id = pv.product_id
            WHERE pv.tenant_id = $1 AND pv.is_active = true AND p.is_active = true
            ORDER BY p.name, pv.sku
-           LIMIT 100000`,
+           LIMIT ${historyLimit(3000, 100000)}`,
           [ctx.tenant!.id]
         );
         catalog = v.rows;

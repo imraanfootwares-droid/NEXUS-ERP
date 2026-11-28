@@ -4,12 +4,13 @@ import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import { BillingLedgerClient } from "./_client";
 
 export const dynamic = "force-dynamic";
 
 /** Bills shown at once. Older ones are on the next pages, and the search covers all of them. */
-const BILLS_PER_PAGE = 500;
+const BILLS_PER_PAGE = isDesktopMode() ? 500 : 200;
 
 export default async function BillingLedgerPage({
   searchParams,

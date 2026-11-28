@@ -5,6 +5,7 @@ import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import type { CustomerRow } from "@/types/database";
 import { CustomersClient } from "./_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +48,7 @@ export default async function CustomersPage({
          LEFT JOIN inv_stats s ON s.customer_id = c.id
          WHERE c.tenant_id = $1 AND c.is_active = true
          ORDER BY c.current_due DESC, c.name ASC
-         LIMIT 200000`,
+         LIMIT ${historyLimit(500, 200000)}`,
         [ctx.tenant!.id]
       );
       return { customers: customersRes.rows };

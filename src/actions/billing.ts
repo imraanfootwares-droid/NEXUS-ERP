@@ -12,6 +12,7 @@ import { recordBillRevision } from "@/lib/billing/revisions";
 import { moveItemToTrash } from "@/lib/trash/service";
 import type { BillTemplateConfig, CustomerRow, InvoiceType, PaymentMode, SupplyType, TaxMode } from "@/types/database";
 import type { PoolClient } from "pg";
+import { historyLimit } from "@/lib/limits";
 
 export async function createOrFinalizeInvoiceAction(payload: Record<string, unknown>) {
   const ctx = await getServerSessionContext();
@@ -475,7 +476,7 @@ async function loadReplacementOptions(client: PoolClient, tenantId: string, vari
      ) h ON true
      WHERE pv.tenant_id = $1 AND pv.is_active = true AND ($2::uuid IS NULL OR pv.id = $2::uuid)
      ORDER BY p.name, pv.sku
-     LIMIT 100000`,
+     LIMIT ${historyLimit(200, 100000)}`,
     [tenantId, variantId ?? null]
   );
   return res.rows.map((r) => ({

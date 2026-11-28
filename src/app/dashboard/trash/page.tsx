@@ -62,7 +62,7 @@ export default async function TrashPage() {
          FROM public.trash_items
          WHERE tenant_id = $1 ${isDesktopMode() ? "" : "AND expires_at > now()"}
          ORDER BY deleted_at DESC
-         LIMIT ${historyLimit(5000)}`,
+         LIMIT ${historyLimit(100)}`,
         [ctx.tenant!.id]
       );
 

@@ -4,6 +4,7 @@ import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { isDesktopMode } from "@/lib/env";
 import { CustomersClient, type SupplierLedgerRow } from "@/app/dashboard/customers/_client";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +48,7 @@ export default async function SuppliersPage() {
            LEFT JOIN prod_links pl ON pl.supplier_id = s.id
            WHERE s.tenant_id = $1
            ORDER BY s.current_due DESC, s.name ASC
-           LIMIT 100000`,
+           LIMIT ${historyLimit(500, 100000)}`,
           [ctx.tenant!.id]
         ),
         client.query<{ name: string; model_code: string }>(
@@ -55,7 +56,7 @@ export default async function SuppliersPage() {
            FROM public.products
            WHERE tenant_id = $1 AND is_active = true
            ORDER BY name ASC
-           LIMIT 100000`,
+           LIMIT ${historyLimit(200, 100000)}`,
           [ctx.tenant!.id]
         ),
       ]);

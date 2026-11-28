@@ -33,7 +33,7 @@ export default async function DashboardEnquiriesPage() {
          FROM public.tenant_enquiries
          WHERE tenant_id = $1
          ORDER BY created_at DESC
-         LIMIT ${historyLimit(5000)}`,
+         LIMIT ${historyLimit(500)}`,
         [ctx.tenant!.id]
       );
       return res.rows;

@@ -38,7 +38,7 @@ export default async function OperationsPage() {
            FROM public.product_variants pv
            JOIN public.products p ON p.id = pv.product_id
            WHERE pv.tenant_id = $1 AND pv.is_active = true
-           ORDER BY p.name, pv.sku LIMIT 200000`,
+           ORDER BY p.name, pv.sku LIMIT ${historyLimit(250, 200000)}`,
           [ctx.tenant!.id]
         ),
         client.query<{ id: string; name: string; phone: string | null; material_type: string | null; current_due: string }>(
@@ -66,7 +66,7 @@ export default async function OperationsPage() {
            JOIN public.branches fb ON fb.id = st.from_branch_id
            JOIN public.branches tb ON tb.id = st.to_branch_id
            WHERE st.tenant_id = $1
-           ORDER BY st.created_at DESC LIMIT ${historyLimit(5000)}`,
+           ORDER BY st.created_at DESC LIMIT ${historyLimit(50)}`,
           [ctx.tenant!.id]
         ),
         client.query<VariantAxisRow>(

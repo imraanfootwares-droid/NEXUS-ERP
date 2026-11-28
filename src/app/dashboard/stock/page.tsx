@@ -83,7 +83,7 @@ export default async function StockPage() {
            LEFT JOIN public.branches b ON b.id = bs.branch_id
            WHERE pv.tenant_id = $1
            ORDER BY p.is_active DESC, p.model_code, pv.sku
-           LIMIT 500000`,
+           LIMIT ${historyLimit(500, 500000)}`,
           [ctx.tenant!.id, scope.ids]
         ),
         ctx.enabledFeatures.multi_branch_ledgers
@@ -114,7 +114,7 @@ export default async function StockPage() {
             )
           : Promise.resolve({ rows: [] }),
         client.query<{ id: string; name: string }>(
-          "SELECT id, name FROM public.suppliers WHERE tenant_id = $1 ORDER BY name LIMIT 100000",
+          "SELECT id, name FROM public.suppliers WHERE tenant_id = $1 ORDER BY name LIMIT " + historyLimit(500, 100000),
           [ctx.tenant!.id]
         ),
       ]);

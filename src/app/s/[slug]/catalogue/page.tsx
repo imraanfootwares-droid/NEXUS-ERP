@@ -4,7 +4,7 @@ import {
   type PublicCatalogueItem,
 } from "@/components/storefront/public-catalogue-client";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
-import { isConfigured } from "@/lib/env";
+import { isConfigured, isDesktopMode } from "@/lib/env";
 import { query } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import type { EnquiryChannel, PriceDisplayMode, StorefrontConfig } from "@/types/database";
@@ -59,7 +59,10 @@ export default async function PublicCataloguePage({
     [tenant.id, onlyNew, priceMode]
   );
 
-  const items: PublicCatalogueItem[] = pRes.rows.map((p) => ({
+  // Cloudflare limits how long a page may take; the Windows app lists every product.
+  const listed = isDesktopMode() ? pRes.rows : pRes.rows.slice(0, 150);
+
+  const items: PublicCatalogueItem[] = listed.map((p) => ({
     product_id: p.product_id,
     model_code: p.model_code,
     name: p.name,

@@ -7,6 +7,7 @@ import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import type { BillTemplateRow, CustomerRow, HsnCodeRow, RatioPreset, VariantAxisRow } from "@/types/database";
+import { historyLimit } from "@/lib/limits";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +49,7 @@ export default async function PosNewBillPage({
                LEFT JOIN public.branch_stock bs ON bs.variant_id = pv.id AND bs.branch_id = $2
                WHERE pv.tenant_id = $1 AND pv.is_active = true AND p.is_active = true
                ORDER BY p.name, pv.sku
-               LIMIT 200000`,
+               LIMIT ${historyLimit(250, 200000)}`,
               [ctx.tenant!.id, defaultBranchId]
             )
           : Promise.resolve({ rows: [] as Array<PosVariantItem & { primary_image_key: string | null }> }),

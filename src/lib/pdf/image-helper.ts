@@ -44,10 +44,9 @@ export async function fetchImageForPdf(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        cache: "force-cache",
-      });
+      // No `cache` option: Cloudflare rejects some of its values and every photo
+      // would then be missing from the website's PDFs.
+      const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) return null;
       const buf = Buffer.from(await res.arrayBuffer());
       const mime = detectPdfImageMime(buf);
