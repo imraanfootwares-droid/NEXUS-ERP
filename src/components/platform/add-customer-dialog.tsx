@@ -30,7 +30,7 @@ const blank = () => ({
   tier: "tier_1" as TierKey,
   yearlyPrice: "",
   dueDate: nextYear(),
-  stateCode: "27",
+  stateCode: "33",
   verticalKey: "footwear" as VerticalKey,
   password: "",
   gstin: "",
@@ -236,7 +236,17 @@ export function AddCustomerDialog() {
                 </div>
                 <div>
                   <Label htmlFor="nc-gstin">GSTIN</Label>
-                  <Input id="nc-gstin" maxLength={15} value={form.gstin} onChange={(e) => set("gstin", e.target.value.toUpperCase())} />
+                  <Input
+                    id="nc-gstin"
+                    maxLength={15}
+                    value={form.gstin}
+                    onChange={(e) => {
+                      const gstin = e.target.value.toUpperCase();
+                      // The first two digits of a GST number are the shop's state.
+                      const state = gstin.slice(0, 2);
+                      setForm((prev) => ({ ...prev, gstin, stateCode: INDIAN_STATES[state] ? state : prev.stateCode }));
+                    }}
+                  />
                 </div>
                 {desktop ? null : (
                   <div>

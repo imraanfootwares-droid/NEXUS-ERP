@@ -581,8 +581,9 @@ export function TenantStudioClient({
 
       {activeTab === "control" && (
         <CustomerControlPanel
-          // Reload the form fields whenever the saved values change.
-          key={[tenant.tier, tenant.amc_renewal_date, tenant.yearly_renewal_price, tenant.renewal_notes, tenant.desktop_machine_code].join("|")}
+          // Reload the form fields whenever the saved values change. The PC code is left out:
+          // creating an activation key saves it, and a reload would wipe the key from view.
+          key={[tenant.tier, tenant.amc_renewal_date, tenant.yearly_renewal_price, tenant.renewal_notes].join("|")}
           tenant={tenant}
           users={users}
           payments={payments}

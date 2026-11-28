@@ -83,7 +83,7 @@ export function OrganisationVisualEditorClient({
   const [bName, setBName] = useState("");
   const [bCode, setBCode] = useState("");
   const [bType, setBType] = useState<"retail" | "factory" | "warehouse">("retail");
-  const [bState, setBState] = useState("27");
+  const [bState, setBState] = useState("33");
   const [bGstin, setBGstin] = useState("");
 
   // Person form state
@@ -282,7 +282,7 @@ export function OrganisationVisualEditorClient({
       setBName(node.label);
       setBCode(node.meta?.code ?? "");
       setBType(node.branchType ?? "retail");
-      setBState(node.meta?.stateCode ?? "27");
+      setBState(node.meta?.stateCode ?? "33");
       setBGstin(node.meta?.gstin ?? "");
     } else if (node.kind === "person") {
       setPName(node.label);
@@ -301,7 +301,7 @@ export function OrganisationVisualEditorClient({
     setBName("");
     setBCode("");
     setBType("retail");
-    setBState("27");
+    setBState("33");
     setBGstin("");
     setSheet({ kind: "add-branch", tenantId, tenantName });
   };
