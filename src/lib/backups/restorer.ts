@@ -51,6 +51,7 @@ export const RESTORE_TABLE_ORDER = [
   "stock_transfer_items",
   "party_ledger_entries",
   "tenant_enquiries",
+  "online_catalogues",
   "landing_enquiries",
   "trash_items",
 ] as const;

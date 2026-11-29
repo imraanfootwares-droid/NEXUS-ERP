@@ -4,6 +4,7 @@ import { z } from "zod";
 import { isSameOriginRequest } from "@/lib/auth/crypto";
 import { query, withPlatformTx } from "@/lib/db";
 import { isConfigured } from "@/lib/env";
+import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 
 export const runtime = "nodejs";
 
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
   }>("SELECT id, status, enquiries_enabled FROM public.resolve_public_catalogue($1)", [slug]);
 
   const tenant = tRes.rows[0];
-  if (!tenant || tenant.status !== "active") {
+  if (!tenant || tenant.status !== "active" || (await isWindowsBusinessOnWeb(tenant.id))) {
     return NextResponse.json({ error: "Business not found." }, { status: 404 });
   }
   if (!tenant.enquiries_enabled) {

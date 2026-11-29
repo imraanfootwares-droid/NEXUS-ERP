@@ -272,8 +272,9 @@ export function DesktopBackupPanel() {
           </div>
           <p className="break-all font-mono text-zinc-700">{storage.folder}</p>
           <p className="text-zinc-500">
-            Bills, stock, customers, photos and backups stay in this folder. Only your account details (business name,
-            contact and plan) are kept on the Nexus ERP website. {storage.backupCount} backup
+            Bills, stock, customers, photos and backups stay in this folder. The Nexus ERP website keeps only your
+            account details (business name, contact and plan) and, if you publish one, a copy of your online
+            catalogue. {storage.backupCount} backup
             {storage.backupCount === 1 ? "" : "s"} use {(storage.backupBytes / (1024 * 1024)).toFixed(1)} MB. Copy a backup
             to a USB drive now and then, in case this PC fails.
           </p>

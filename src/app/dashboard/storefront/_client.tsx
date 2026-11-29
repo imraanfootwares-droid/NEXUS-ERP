@@ -59,10 +59,13 @@ export function StorefrontHubClient({
   tenant,
   products,
   mode,
+  localOnly = false,
 }: {
   tenant: TenantRow;
   products: StorefrontProductRow[];
   mode: "website" | "catalogue";
+  /** True inside the Windows app: the PDF is made here, with no online catalogue link. */
+  localOnly?: boolean;
 }) {
   const webEnabled = mode === "website";
   const catEnabled = mode === "catalogue";
@@ -327,18 +330,20 @@ export function StorefrontHubClient({
             )}
             {catEnabled && (
               <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => copySnippet(publicCatalogueUrl, "catalogue")}
-                >
-                  {copiedTarget === "catalogue" ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  Copy Catalogue Link
-                </Button>
+                {localOnly ? null : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => copySnippet(publicCatalogueUrl, "catalogue")}
+                  >
+                    {copiedTarget === "catalogue" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    Copy Catalogue Link
+                  </Button>
+                )}
                 <a
                   href={`${publicPdfPath}&download=1`}
                   onClick={(e) => {
@@ -528,14 +533,16 @@ export function StorefrontHubClient({
               >
                 {savingConfig ? "Saving..." : "Save"}
               </Button>
-              <a
-                href={publicCataloguePath}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#171717] hover:bg-slate-50"
-              >
-                Preview Catalogue <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+              {localOnly ? null : (
+                <a
+                  href={publicCataloguePath}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#171717] hover:bg-slate-50"
+                >
+                  Preview Catalogue <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
               </div>
             </div>
 

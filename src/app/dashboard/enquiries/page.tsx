@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { TierLockOverlay } from "@/components/ui/kpi-grid";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
@@ -10,6 +11,8 @@ import { historyLimit } from "@/lib/limits";
 export const dynamic = "force-dynamic";
 
 export default async function DashboardEnquiriesPage() {
+  // Buyers send enquiries from the online shop, which only the web app has.
+  if (isDesktopMode()) redirect("/dashboard");
   const ctx = await getServerSessionContext();
   if (!ctx || !ctx.tenant) return null;
 
@@ -44,11 +47,6 @@ export default async function DashboardEnquiriesPage() {
 
   return (
     <div className="space-y-4">
-      {isDesktopMode() && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          <strong>Offline vs. Wi-Fi:</strong> Logging walk-in &amp; phone enquiries works <strong>100% offline</strong>. Receiving live online enquiries from external customers on the internet requires Wi-Fi + Cloud Hosting.
-        </div>
-      )}
       <DashboardEnquiriesClient
         tenant={ctx.tenant}
         enquiries={enquiries}

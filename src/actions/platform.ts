@@ -11,6 +11,7 @@ import {
   hashPassword,
   signImpersonationToken,
 } from "@/lib/auth/crypto";
+import { ONLINE_CATALOGUE_MAX_LIMIT } from "@/lib/online-catalogue/protocol";
 import { signPasswordOverridePayload, type PasswordOverridePayload } from "@/lib/licensing/crypto";
 import { readSigningPrivateKey } from "@/lib/platform/license-signing";
 import { savePlatformSupportConfig, type PlatformSupportConfig } from "@/lib/platform/support-config";
@@ -369,6 +370,7 @@ export async function updateTenantQuotasAndStatusAction(
     maxProductPhotos?: number;
     maxRevisionsPerBill?: number;
     revisionRetentionDays?: number;
+    onlineCatalogueLimit?: number;
     amcRenewalDate?: string | null;
     yearlyRenewalPrice?: number | null;
     renewalNotes?: string | null;
@@ -380,6 +382,11 @@ export async function updateTenantQuotasAndStatusAction(
   const safeMaxPhotos = Math.max(10, Math.min(10000, Math.round(Number(input.maxProductPhotos ?? 200) || 200)));
   const safeMaxRevs = Math.max(5, Math.min(500, Math.round(Number(input.maxRevisionsPerBill ?? 50) || 50)));
   const safeRetentionDays = Math.max(7, Math.min(3650, Math.round(Number(input.revisionRetentionDays ?? 180) || 180)));
+  // Left as it is when not sent. Zero turns the Windows online catalogue off.
+  const safeOnlineLimit =
+    input.onlineCatalogueLimit === undefined
+      ? null
+      : Math.max(0, Math.min(ONLINE_CATALOGUE_MAX_LIMIT, Math.round(Number(input.onlineCatalogueLimit) || 0)));
   const safeRenewalPrice =
     input.yearlyRenewalPrice !== undefined && input.yearlyRenewalPrice !== null && String(input.yearlyRenewalPrice).trim() !== ""
       ? Math.max(0, Number(input.yearlyRenewalPrice))
@@ -397,7 +404,8 @@ export async function updateTenantQuotasAndStatusAction(
            amc_renewal_date = CASE WHEN $14 THEN $8::date ELSE amc_renewal_date END, custom_domain = $9,
            yearly_renewal_price = CASE WHEN $15 THEN $10::numeric ELSE yearly_renewal_price END,
            renewal_notes = CASE WHEN $16 THEN $11 ELSE renewal_notes END,
-           desktop_machine_code = CASE WHEN $17 THEN $12 ELSE desktop_machine_code END
+           desktop_machine_code = CASE WHEN $17 THEN $12 ELSE desktop_machine_code END,
+           online_catalogue_limit = COALESCE($18::int, online_catalogue_limit)
        WHERE id = $13`,
       [
         input.status,
@@ -417,6 +425,7 @@ export async function updateTenantQuotasAndStatusAction(
         input.yearlyRenewalPrice !== undefined,
         input.renewalNotes !== undefined,
         input.desktopMachineCode !== undefined,
+        safeOnlineLimit,
       ]
     );
 

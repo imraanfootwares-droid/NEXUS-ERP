@@ -57,7 +57,7 @@ function machineFields() {
   };
 }
 
-async function callCloud<T>(route: "register" | "link" | "sync", body: unknown): Promise<T> {
+async function callCloud<T>(route: "register" | "link" | "sync" | "catalogue", body: unknown): Promise<T> {
   const base = getCloudBaseUrl();
   if (!base) throw new CloudRequestError("This app is not connected to a Nexus ERP server.", true);
   let res: Response;
@@ -108,6 +108,13 @@ export async function linkWithCloud(identifier: string, password: string): Promi
     lastCheckedAt: null,
   });
   return data.account;
+}
+
+/** Publishes, checks or removes this shop's online catalogue on the website. */
+export async function onlineCatalogueCloud<T>(body: Record<string, unknown>): Promise<T> {
+  const link = readCloudLink();
+  if (!link) throw new CloudRequestError("Sign in once with internet to connect this PC.", true);
+  return callCloud<T>("catalogue", { ...body, ...machineFields(), deviceToken: link.deviceToken });
 }
 
 export async function localTenantExists(): Promise<boolean> {

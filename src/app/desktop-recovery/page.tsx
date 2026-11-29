@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, CloudDownload, ShieldCheck, Upload } from "lucide-react";
 
@@ -20,6 +20,14 @@ function RecoveryView() {
   const [licenseId, setLicenseId] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [onlineBackups, setOnlineBackups] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/desktop/backup", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { cloudConfigured?: boolean } | null) => setOnlineBackups(Boolean(data?.cloudConfigured)))
+      .catch(() => undefined);
+  }, []);
 
   const restoreCloud = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,30 +125,32 @@ function RecoveryView() {
           </div>
         )}
 
-        <form onSubmit={restoreCloud} className="mt-5 space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
-          <h2 className="text-sm font-semibold text-zinc-900">Option 1: Restore from Cloud Base (Online)</h2>
-          <p className="text-xs text-zinc-600">
-            Ask your Super Admin to approve restore for your new PC, then enter your Shop License ID.
-          </p>
-          <input
-            type="text"
-            value={licenseId}
-            onChange={(e) => setLicenseId(e.target.value)}
-            placeholder="e.g. LIC-A1B2C3D4"
-            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs focus:border-emerald-600 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={busy || !licenseId.trim()}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-          >
-            <CloudDownload className="h-4 w-4" />
-            {busy ? "Restoring..." : "Download & Restore from Cloud Base"}
-          </button>
-        </form>
+        {onlineBackups && (
+          <form onSubmit={restoreCloud} className="mt-5 space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
+            <h2 className="text-sm font-semibold text-zinc-900">Option 1: Restore from Cloud Base (Online)</h2>
+            <p className="text-xs text-zinc-600">
+              Ask your Super Admin to approve restore for your new PC, then enter your Shop License ID.
+            </p>
+            <input
+              type="text"
+              value={licenseId}
+              onChange={(e) => setLicenseId(e.target.value)}
+              placeholder="e.g. LIC-A1B2C3D4"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs focus:border-emerald-600 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={busy || !licenseId.trim()}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <CloudDownload className="h-4 w-4" />
+              {busy ? "Restoring..." : "Download & Restore from Cloud Base"}
+            </button>
+          </form>
+        )}
 
         <div className="mt-4 space-y-2.5 rounded-xl border border-zinc-200 bg-zinc-50 p-4">
-          <h2 className="text-sm font-semibold text-zinc-900">Option 2: Restore from .nexusbackup File (100% Offline)</h2>
+          <h2 className="text-sm font-semibold text-zinc-900">{onlineBackups ? "Option 2: " : ""}Restore from .nexusbackup File (100% Offline)</h2>
           <p className="text-xs text-zinc-600">
             Select a .nexusbackup file from a USB drive or received from your administrator via WhatsApp.
           </p>

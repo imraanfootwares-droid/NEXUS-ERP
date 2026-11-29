@@ -161,6 +161,7 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
         "Press Website Settings, enter your shop's WhatsApp number, choose how prices show, and press Save Settings.",
         "Turn on Show on Website for each product you want listed, and upload clear photos.",
         "Press Copy Website Link and share it on WhatsApp, or Open Live Website to check how buyers see it.",
+        "Windows app (Online Catalogue): switch on Show Online for your products, enter the WhatsApp number, press Publish Online, then Copy Link. Publish again after any change.",
       ],
       tip: "Don't want prices to be public? In Website Settings, set Show Prices on Website to Hide Prices (Enquiry Only).",
     },
@@ -173,7 +174,7 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
       steps: [
         "Check the title, which prices to show and your WhatsApp number, then press Save.",
         "Add a photo to each product in the list.",
-        "Press Download PDF, or copy the catalogue link and send it to buyers.",
+        "Press Download PDF. In the web app you can also press Copy Catalogue Link and send it to buyers.",
       ],
       tip: "Mark products as New Arrival to make a catalogue of only the new items.",
     },

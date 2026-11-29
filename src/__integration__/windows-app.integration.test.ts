@@ -1496,4 +1496,224 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       expect(await dates()).toEqual(before);
     }, 120_000);
   });
+
+  describe("the web app and the Windows app stay apart", () => {
+    const slug = async () => (await one("SELECT slug FROM tenants WHERE id = $1", [state.tenant])).slug as string;
+    const used = () => num("SELECT storage_used_bytes FROM tenants WHERE id = $1", [state.tenant]);
+    const enquiry = async (shop: string) => {
+      const { POST } = await import("@/app/api/public/storefront-enquiry/route");
+      return call(POST as any, request("/api/public/storefront-enquiry", { method: "POST", body: { slug: shop, customerName: "Buyer", customerContact: "9000000123" } }));
+    };
+
+    it("has no online shop inside the Windows app, but still makes the PDF catalogue", async () => {
+      await applyLicence();
+      const { proxy } = await import("@/proxy");
+      const shop = await slug();
+      for (const path of [`/s/${shop}`, `/s/${shop}/catalogue`]) {
+        const res = await proxy(request(path));
+        expect(new URL(res.headers.get("location")!).pathname, path).toBe("/start");
+      }
+      expect((await proxy(request("/api/public/storefront-enquiry", { method: "POST" }))).status).toBe(404);
+      expect((await proxy(request(`/api/public/catalogue/${shop}?download=1`))).headers.get("location")).toBeNull();
+      const { default: EnquiriesPage } = await import("@/app/dashboard/enquiries/page");
+      await expect(EnquiriesPage()).rejects.toThrow("REDIRECT /dashboard");
+    });
+
+    it("shows an online shop on the web only while the business uses the web app", async () => {
+      const shop = await slug();
+      const catalogue = await import("@/app/api/public/catalogue/[slug]/route");
+      const download = () => call(catalogue.GET as any, request(`/api/public/catalogue/${shop}?download=1`), params({ slug: shop }));
+      const { default: ShopPage } = await import("@/app/s/[slug]/page");
+      const { default: CataloguePage } = await import("@/app/s/[slug]/catalogue/page");
+      const pages = () => [
+        ShopPage({ params: Promise.resolve({ slug: shop }) }),
+        CataloguePage({ params: Promise.resolve({ slug: shop }), searchParams: Promise.resolve({}) }),
+      ];
+      const target = process.env.DEPLOYMENT_TARGET;
+      try {
+        process.env.DEPLOYMENT_TARGET = "cloudflare";
+        await db.query("UPDATE tenants SET app_channel = 'desktop' WHERE id = $1", [state.tenant]);
+        expect((await download()).status, "Windows business: catalogue").toBe(404);
+        expect((await enquiry(shop)).status, "Windows business: enquiry").toBe(404);
+        for (const page of pages()) await expect(page).rejects.toThrow("NOTFOUND");
+
+        await db.query("UPDATE tenants SET app_channel = 'web' WHERE id = $1", [state.tenant]);
+        expect((await download()).status, "web business: catalogue").toBe(200);
+        expect((await enquiry(shop)).status, "web business: enquiry").toBe(200);
+        for (const page of pages()) await expect(page).resolves.toBeTruthy();
+      } finally {
+        process.env.DEPLOYMENT_TARGET = target;
+        await db.query("UPDATE tenants SET app_channel = 'desktop' WHERE id = $1", [state.tenant]);
+      }
+    }, 60_000);
+
+    it("counts a supplier bill photo once towards storage, and takes only this shop's photos", async () => {
+      const { POST } = await import("@/app/api/storage/presign/route");
+      const res = await call(POST as any, request("/api/storage/presign", { method: "POST", body: { purpose: "purchase_bill", hash: "quota0001", contentLength: 4321, contentType: "image/jpeg" } }));
+      const { key } = await res.json();
+      const inv = await import("@/actions/inventory");
+      const buy = (billNumber: string, billImageKey: string) =>
+        inv.recordPurchaseAction({
+          supplierId: state.supplier, branchId: state.branch, billNumber, purchaseType: "finished_goods",
+          itcCgst: 0, itcSgst: 0, itcIgst: 0, paidAmount: 0, billImageKey,
+          items: [{ variant_id: state.v7.id, item_description: "Sandal", qty: 1, unit_cost: 200, gst_rate: 5, line_total: 200 }],
+        } as any);
+      const before = await used();
+      expect(await buy("QUOTA-1", key)).toMatchObject({ ok: true });
+      expect(await used()).toBe(before + 4321);
+      expect(await buy("QUOTA-2", key)).toMatchObject({ ok: true });
+      expect(await used(), "the same photo again").toBe(before + 4321);
+      expect(await buy("QUOTA-3", `public/${crypto.randomUUID()}/purchase-bills/bill-other.webp`)).toMatchObject({ ok: false });
+    });
+  });
+
+  describe("the online catalogue a Windows shop publishes", () => {
+    const CLOUD = "http://127.0.0.1:3999";
+    const bucket = new Map<string, Buffer>();
+    const keys = () => [...bucket.keys()].filter((k) => k.includes("/online/"));
+    const saved = () => num("SELECT COALESCE(jsonb_array_length(items), 0) FROM online_catalogues WHERE tenant_id = $1", [state.tenant]);
+    const age = () => db.query("UPDATE online_catalogues SET published_at = now() - interval '10 minutes'");
+    const shopSet = (sql: string, ...values: unknown[]) => db.query(`UPDATE tenants SET ${sql} WHERE id = $1`, [state.tenant, ...values]);
+    const visible = async () => {
+      const { loadPublicOnlineCatalogue } = await import("@/lib/online-catalogue/server");
+      const slug = (await one("SELECT slug FROM tenants WHERE id = $1", [state.tenant])).slug;
+      return (await loadPublicOnlineCatalogue(slug))?.catalogue.items.length ?? null;
+    };
+    const publish = async () =>
+      (await import("@/actions/online-catalogue")).publishOnlineCatalogueAction({ title: "Our Range", whatsapp: "+91 90000 00001", priceMode: "retail" });
+    const status = async () => (await import("@/actions/online-catalogue")).getOnlineCatalogueStatusAction();
+
+    /** The website: the same code, in web mode, with a small stand-in for photo storage. */
+    async function withWebsite(run: () => Promise<void>) {
+      const { createServer } = await import("http");
+      const server = createServer((req, res) => {
+        const key = decodeURIComponent(new URL(req.url!, "http://x").pathname.slice(1));
+        if (req.method === "PUT") {
+          const parts: Buffer[] = [];
+          req.on("data", (c) => parts.push(c));
+          req.on("end", () => {
+            bucket.set(key, Buffer.concat(parts));
+            res.writeHead(200, { ETag: '"x"' }).end();
+          });
+          return;
+        }
+        if (req.method === "DELETE") {
+          bucket.delete(key);
+          return void res.writeHead(204).end();
+        }
+        const file = bucket.get(key);
+        if (!file) return void res.writeHead(404).end();
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": file.length }).end(req.method === "HEAD" ? undefined : file);
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      const port = (server.address() as { port: number }).port;
+      const before = { ...process.env };
+      Object.assign(process.env, {
+        NEXUS_CLOUD_URL: CLOUD, S3_ENDPOINT: `http://127.0.0.1:${port}`, S3_ACCESS_KEY_ID: "test", S3_SECRET_ACCESS_KEY: "test",
+        S3_BUCKET_PUBLIC: "nexus-public", S3_BUCKET_PRIVATE: "nexus-private", S3_PUBLIC_URL: `http://127.0.0.1:${port}/nexus-public`,
+      });
+      const realFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: any, init?: any) => {
+        if (!String(input).startsWith(`${CLOUD}/api/desktop-cloud/catalogue`)) return realFetch(input, init);
+        const { POST } = await import("@/app/api/desktop-cloud/catalogue/route");
+        const target = process.env.DEPLOYMENT_TARGET;
+        process.env.DEPLOYMENT_TARGET = "cloudflare";
+        try {
+          return await POST(new NextRequest(String(input), { method: "POST", body: init.body, headers: { "content-type": "application/json" } }));
+        } finally {
+          process.env.DEPLOYMENT_TARGET = target;
+        }
+      });
+      try {
+        await run();
+      } finally {
+        vi.unstubAllGlobals();
+        for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+        Object.assign(process.env, before);
+        server.close();
+      }
+    }
+
+    it("publishes within the Super Admin's rules and disappears when they change", async () => {
+      await applyLicence();
+      const { getMachineId } = await import("@/lib/licensing/machine-id");
+      const { writeCloudLink } = await import("@/lib/licensing/cloud-link-file");
+      const { hashDeviceToken, newDeviceToken } = await import("@/lib/desktop-cloud/server");
+      const token = newDeviceToken();
+      await shopSet(
+        "app_channel = 'desktop', kyc_status = 'approved', tier = 'tier_4', feature_overrides = '{}', access_blocked = false, status = 'active', amc_renewal_date = current_date + 100, grace_until = NULL, online_catalogue_limit = 50, desktop_machine_id = $2, desktop_device_token_hash = $3",
+        getMachineId(), hashDeviceToken(token)
+      );
+      writeCloudLink({ deviceToken: token, email: "owner@test.shop", kycStatus: "approved", contact: null, notice: null, lastCheckedAt: null });
+
+      const products = await all<{ id: string }>("SELECT id FROM products WHERE tenant_id = $1 AND is_active = true ORDER BY model_code LIMIT 3", [state.tenant]);
+      await db.query("UPDATE products SET is_published_web = false, primary_image_key = NULL, gallery_keys = '{}' WHERE tenant_id = $1", [state.tenant]);
+      await db.query("UPDATE products SET is_published_web = true WHERE id = ANY($1::uuid[])", [products.map((p) => p.id)]);
+      const sharp = (await import("sharp")).default;
+      const picture = await sharp({ create: { width: 60, height: 40, channels: 3, background: { r: 10, g: 90, b: 200 } } }).jpeg().toBuffer();
+      const { localUploadBuffer } = await import("@/lib/storage/local-storage");
+      const imageKey = `public/${state.tenant}/products/online01.webp`;
+      localUploadBuffer("public", imageKey, picture);
+      await db.query("UPDATE products SET primary_image_key = $2, gallery_keys = ARRAY[$2] WHERE id = $1", [products[0].id, imageKey]);
+
+      await withWebsite(async () => {
+        // Photos that are uploaded but never published are limited too.
+        await shopSet("online_catalogue_limit = 1");
+        const { onlineCatalogueCloud } = await import("@/lib/licensing/cloud-link");
+        const prepare = (letter: string) =>
+          onlineCatalogueCloud({ action: "prepare", photos: [{ hash: letter.repeat(32), type: "image/jpeg", bytes: 1000 }] });
+        await prepare("a");
+        await prepare("b");
+        await expect(prepare("c")).rejects.toThrow("waiting to be published");
+        await db.query("DELETE FROM pending_uploads WHERE key LIKE '%/online/%'");
+        await shopSet("online_catalogue_limit = 50");
+
+        const first = await status();
+        expect(first, JSON.stringify(first)).toMatchObject({ ok: true, status: { allowed: true, limit: 50, published: null } });
+
+        const done = await publish();
+        expect(done, JSON.stringify(done)).toMatchObject({ ok: true, count: 3, withoutPhoto: 2 });
+        expect(await saved()).toBe(3);
+        expect(keys()).toHaveLength(1);
+        expect(await num("SELECT COUNT(*) FROM pending_uploads WHERE key LIKE '%/online/%'")).toBe(0);
+        expect(await visible()).toBe(3);
+        expect(await publish(), "too soon").toMatchObject({ ok: false, error: expect.stringContaining("wait a minute") });
+
+        // A lower cap shortens the public page at once and refuses a longer publish.
+        await age();
+        await shopSet("online_catalogue_limit = 2");
+        expect(await visible()).toBe(2);
+        expect(await publish()).toMatchObject({ ok: false, error: expect.stringContaining("holds up to 2") });
+        await shopSet("online_catalogue_limit = 0");
+        expect(await visible()).toBeNull();
+        await shopSet("online_catalogue_limit = 50");
+
+        for (const [change, undo] of [
+          [`feature_overrides = '{"public_website_cms": false}'`, "feature_overrides = '{}'"],
+          ["tier = 'tier_3'", "tier = 'tier_4'"],
+          ["access_blocked = true", "access_blocked = false"],
+          ["amc_renewal_date = current_date - 10", "amc_renewal_date = current_date + 100"],
+          ["app_channel = 'web'", "app_channel = 'desktop'"],
+        ]) {
+          await shopSet(change);
+          expect(await visible(), change).toBeNull();
+          expect(await publish(), change).toMatchObject({ ok: false });
+          await shopSet(undo);
+        }
+        // The Super Admin can switch it on for a lower tier.
+        await shopSet(`tier = 'tier_3', feature_overrides = '{"public_website_cms": true}'`);
+        expect(await visible()).toBe(3);
+        await shopSet("tier = 'tier_4', feature_overrides = '{}'");
+
+        const removed = await (await import("@/actions/online-catalogue")).unpublishOnlineCatalogueAction();
+        expect(removed).toMatchObject({ ok: true });
+        expect(await saved()).toBe(0);
+        expect(keys(), "photos removed with it").toHaveLength(0);
+        expect(await visible()).toBeNull();
+
+        await shopSet("desktop_device_token_hash = 'someone-else'");
+        expect(await status(), "an unlinked PC").toMatchObject({ ok: false, error: expect.stringContaining("not linked") });
+      });
+    }, 120_000);
+  });
 });

@@ -27,7 +27,7 @@ export default async function CataloguePage() {
             : "Make a branded PDF of your products to share on WhatsApp or print."}
         </p>
       </div>
-      <StorefrontHubClient tenant={ctx.tenant} products={products} mode="catalogue" />
+      <StorefrontHubClient tenant={ctx.tenant} products={products} mode="catalogue" localOnly={isDesktopMode()} />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { isConfigured } from "@/lib/env";
 import { query } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
+import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 
 export const revalidate = 300;
 
@@ -23,6 +24,7 @@ export default async function PublicStorefrontPage({
   if (!tenant || tenant.status !== "active" || !tenant.website_enabled) {
     notFound();
   }
+  if (await isWindowsBusinessOnWeb(tenant.id)) notFound();
 
   const pRes = await query<{
     product_id: string;

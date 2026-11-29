@@ -98,6 +98,8 @@ export interface StorefrontConfig {
   show_brand?: boolean;
   show_description?: boolean;
   show_carton_info?: boolean;
+  /** Windows app: heading of the published online catalogue. */
+  online_title?: string;
 }
 
 export interface TenantEnquiryItem {
@@ -135,6 +137,8 @@ export interface TenantRow {
   max_branches: number;
   max_storage_mb: number;
   max_product_photos?: number;
+  /** Products a Windows app business may publish in its online catalogue. */
+  online_catalogue_limit?: number;
   max_revisions_per_bill?: number;
   revision_retention_days?: number;
   storage_used_bytes: number;

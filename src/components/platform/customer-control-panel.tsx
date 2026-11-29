@@ -531,7 +531,7 @@ export function CustomerControlPanel({
 
           {desktop ? (
             <div className="space-y-3">
-              <p className="text-[11.5px] text-[#77777d]">Their bills, stock and customers are saved on their own PC.</p>
+              <p className="text-[11.5px] text-[#77777d]">Their bills, stock and customers are saved on their own PC, with no phone access. Set the online catalogue cap under “Usage & limits”.</p>
               {!signingReady ? (
                 <Alert variant="warning" title="Activation is not set up on this server">
                   Add <code>NEXUS_LICENSE_PRIVATE_KEY</code> to your web hosting settings. Until then Windows apps

@@ -7,6 +7,7 @@ import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { isConfigured, isDesktopMode } from "@/lib/env";
 import { query } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
+import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 import type { EnquiryChannel, PriceDisplayMode, StorefrontConfig } from "@/types/database";
 
 export const revalidate = 300;
@@ -37,6 +38,7 @@ export default async function PublicCataloguePage({
   if (!tenant || tenant.status !== "active" || (!tenant.catalogue_enabled && !tenant.website_enabled)) {
     notFound();
   }
+  if (await isWindowsBusinessOnWeb(tenant.id)) notFound();
 
   const onlyNew = sp.new_only === "1";
   const rawPrice = sp.price || tenant.storefront_config?.catalogue_price_display || "retail";

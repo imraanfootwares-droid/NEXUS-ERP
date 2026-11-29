@@ -35,6 +35,12 @@ function desktopGate(request: NextRequest): NextResponse | null {
   }
   if (pathname === "/platform" || pathname.startsWith("/platform/")) return redirectTo(request, "/start");
 
+  // So do the online shop and its enquiry form. The PDF catalogue download stays.
+  if (pathname === "/api/public/storefront-enquiry") {
+    return NextResponse.json({ error: "Available on the Nexus ERP web app only." }, { status: 404 });
+  }
+  if (pathname === "/s" || pathname.startsWith("/s/")) return redirectTo(request, "/start");
+
   const isExempt =
     pathname.startsWith("/_next") ||
     // Terms and policies can always be read, even on a locked PC.

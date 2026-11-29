@@ -722,6 +722,10 @@ export async function recordPurchaseAction(input: {
       return { ok: false as const, error: "Check the quantity and price of each item." };
     }
   }
+  const cleanBillKey = input.billImageKey?.trim() || null;
+  if (cleanBillKey && !cleanBillKey.startsWith(`public/${ctx.tenant.id}/purchase-bills/`)) {
+    return { ok: false as const, error: "Upload the bill photo again." };
+  }
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const cleanItems = items.map((i) => ({
     ...i,
@@ -743,7 +747,13 @@ export async function recordPurchaseAction(input: {
         ]);
         if (!sup.rowCount) throw Object.assign(new Error("supplier"), { code: "23503" });
 
-        const cleanBillKey = input.billImageKey?.trim() || null;
+        // The same photo on two purchases is one stored file, so it is counted once.
+        const photoCounted = cleanBillKey
+          ? await client.query(
+              "SELECT 1 FROM public.purchase_orders WHERE tenant_id = $1 AND strpos(notes, $2) > 0 LIMIT 1",
+              [ctx.tenant.id, `[bill_img:${cleanBillKey}]`]
+            )
+          : null;
         const noteWithImg = cleanBillKey
           ? [input.notes?.trim() || "", `[bill_img:${cleanBillKey}]`].filter(Boolean).join(" ")
           : input.notes?.trim() || null;
@@ -767,10 +777,16 @@ export async function recordPurchaseAction(input: {
           }),
         ]);
         if (cleanBillKey) {
-          await client.query("DELETE FROM public.pending_uploads WHERE key = $1 AND tenant_id = $2", [
-            cleanBillKey,
-            ctx.tenant.id,
-          ]);
+          const uploaded = await client.query<{ expected_bytes: string }>(
+            "DELETE FROM public.pending_uploads WHERE key = $1 AND tenant_id = $2 RETURNING expected_bytes::text",
+            [cleanBillKey, ctx.tenant.id]
+          );
+          if (uploaded.rows[0] && !photoCounted?.rows.length) {
+            await client.query("UPDATE public.tenants SET storage_used_bytes = storage_used_bytes + $1 WHERE id = $2", [
+              Number(uploaded.rows[0].expected_bytes),
+              ctx.tenant.id,
+            ]);
+          }
         }
         const id = res.rows[0].id;
         // The RPC already lowers the supplier due by the paid amount; record that money

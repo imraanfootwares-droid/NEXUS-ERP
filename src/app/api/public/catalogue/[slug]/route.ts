@@ -4,6 +4,7 @@ import { isConfigured, isDesktopMode } from "@/lib/env";
 import { mapInBatches } from "@/lib/async";
 import { fetchImageForPdf } from "@/lib/pdf/image-helper";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
+import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 import type { BrandConfig, PriceDisplayMode, StorefrontConfig } from "@/types/database";
 
 export const runtime = "nodejs";
@@ -28,7 +29,12 @@ export async function GET(
   }>("SELECT * FROM public.resolve_public_catalogue($1)", [slug]);
 
   const tenant = tRes.rows[0];
-  if (!tenant || tenant.status !== "active" || (!tenant.catalogue_enabled && !tenant.website_enabled)) {
+  if (
+    !tenant ||
+    tenant.status !== "active" ||
+    (!tenant.catalogue_enabled && !tenant.website_enabled) ||
+    (await isWindowsBusinessOnWeb(tenant.id))
+  ) {
     return NextResponse.json({ error: "Catalogue not found." }, { status: 404 });
   }
 

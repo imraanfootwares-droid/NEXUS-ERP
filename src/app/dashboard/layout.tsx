@@ -12,6 +12,7 @@ import { needsAcceptance } from "@/lib/legal/acceptance";
 import { getBranchScope } from "@/lib/auth/active-branch";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import { getDesktopLicenseStatus } from "@/lib/licensing/store";
 import { formatSupportContactSummary, getPlatformSupportConfig } from "@/lib/platform/support-config";
 
@@ -52,7 +53,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
   let lowStockCount = 0;
   let newEnquiryCount = 0;
   const checkLowStock = Boolean(ctx.enabledFeatures.auto_stock_and_alerts);
-  const checkEnquiries = Boolean(ctx.enabledFeatures.customer_enquiries);
+  const desktop = isDesktopMode();
+  const checkEnquiries = !desktop && Boolean(ctx.enabledFeatures.customer_enquiries);
   if (checkLowStock || checkEnquiries) {
     try {
       const counts = await withTenantTx(
@@ -101,6 +103,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         newEnquiryCount={newEnquiryCount}
         branchOptions={scope.allowed}
         initialBranchId={scope.activeId}
+        desktop={desktop}
       >
         {children}
       </ErpShell>

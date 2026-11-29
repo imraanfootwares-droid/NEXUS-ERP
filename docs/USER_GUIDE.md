@@ -53,6 +53,9 @@ Money:   Customer pays (Cash / UPI / Card) or owes ──► Ledger ──► Da
 | Unpaid after renewal date | Stays open until Super Admin presses **Block** | Locks by itself 2 days after the due date |
 | Record limits | Some list and history limits | No record or history limits |
 | Trash | Clears after 15 days | Kept until you empty it |
+| Use from a phone or another computer | Yes | No, only on that PC |
+| Online shop for buyers | Website, enquiry inbox, catalogue link (by plan) | Optional capped **Online Catalogue** published from the PC (T4) |
+| Limits | Storage, photos, history, staff and shops | Staff and shops by plan; no record limits |
 
 The Super Admin chooses web or Windows for each business and can switch it later. Switching does **not** copy bills or stock between the website and the PC.
 
@@ -123,6 +126,8 @@ Open **Customers** → **Manage** on their row. Tabs: **Control Panel**, **Featu
 | Windows: a few extra days | **Give extra days** |
 | They paid | **Record payment** (moves the due date and can unblock) |
 | Move web ↔ Windows | Switch under **Which app they use** |
+| Windows: size of the online catalogue | **Usage & limits → Online Catalogue Products** (50 by default, 0 = off, up to 500) → **Save Limits** |
+| Windows: allow the online catalogue below T4 | **Features** → switch on **Live Website & Photo Showcase** |
 | They changed PC | **Allow a new PC** |
 | Add a shop or staff (web customers) | **Add branch or staff** at the top. Windows staff are added on the shop PC |
 
@@ -168,7 +173,8 @@ To open it again: Record payment / Give extra days  ──►  shop presses "Che
 | Suppliers and purchase bills, AI bill scan, bill photos | | | ✔ | ✔ |
 | Send stock between shops, profit reports | | | ✔ | ✔ |
 | Automatic cloud backups (web), PDF catalogue | | | ✔ | ✔ |
-| Website and enquiries inbox | | | | ✔ |
+| Web app: website and enquiries inbox | | | | ✔ |
+| Windows app: online catalogue (capped) | | | | ✔ |
 | **Users / shops** | 5 / 1 | 5 / 1 | 10 / 5 | 15 / 10 |
 
 The Super Admin can switch single features on or off for a business. If a button or menu item is missing, check the plan first, then the person's permissions.
@@ -647,15 +653,34 @@ The app compares your count with the expected cash: cash sales and cash received
 
 ## 16. Website, PDF catalogue, enquiries, stock value
 
-### Website (T4)
+### Website (web app, T4)
 
 **Website** → switch **Show on Website** for each product, mark **New Arrival**, upload photos → **Website Settings** → **Copy Website Link** and share it. Products are hidden until you switch them on.
 
+### Online Catalogue (Windows app, T4)
+
+A Windows shop keeps everything on its PC, but can publish a small catalogue that buyers open on any phone. Needs internet.
+
+```text
+Online Catalogue → switch on Show Online → WhatsApp number → Publish Online → Copy Link → send to buyers
+```
+
+1. Open **Online Catalogue** in the menu.
+2. Switch on **Show Online** for each product (up to your limit, normally 50). **New Arrival** products are listed first.
+3. Check **Catalogue Title**, **WhatsApp Number for Buyers** and **Prices Online**.
+4. Press **Publish Online**, then **Copy Link**.
+5. After changing products or prices, press **Update Online Catalogue** (wait a minute between publishes).
+6. **Remove from Internet** takes it down.
+
+What goes online: product name, model code, category, price (unless hidden) and one small photo. Bills, stock, customers and cost prices never leave the PC. Buyers enquire on WhatsApp; there is no online inbox.
+
+The page is hidden if the account is blocked, the renewal is overdue past the 2 days' grace, the plan no longer includes it, or the limit is 0. A lower limit shows fewer products. Changes made by the Super Admin or a new publish can take up to 5 minutes to show to visitors.
+
 ### PDF Catalogue (T3, T4)
 
-**PDF Catalogue** → title, prices (Retail, Wholesale or Hide), WhatsApp number, what to show → **Save** → **Preview Catalogue** → **Download PDF** or **Copy Catalogue Link**. The web app puts up to 150 products in one PDF.
+**PDF Catalogue** → title, prices (Retail, Wholesale or Hide), WhatsApp number, what to show → **Save** → **Preview Catalogue** → **Download PDF** or **Copy Catalogue Link**. The web app puts up to 150 products in one PDF. The Windows app only makes the PDF file; use **Online Catalogue** for a link.
 
-### Enquiries (T4)
+### Enquiries (web app, T4)
 
 Buyers' orders appear in **Enquiries**. Contact them and mark **New → Contacted → Closed**. Under delivery settings choose Inbox, WhatsApp or Both → **Save Enquiry Settings**.
 
@@ -735,3 +760,5 @@ MONTH END
 | Profit or stock value shows ₹0 | Add cost prices to products |
 | Label shows MRP ₹0 | Add MRP to the product |
 | WhatsApp has no PDF (Windows) | Press **Ctrl+V** in the chat |
+| Windows: **Publish Online** is greyed out | Check the reason shown, switch on at least one product, and stay within the limit |
+| Windows: online catalogue link does not open | Plan, renewal or block status; wait 5 minutes after a change |

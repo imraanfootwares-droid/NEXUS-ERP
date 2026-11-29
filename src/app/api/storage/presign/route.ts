@@ -48,9 +48,7 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-      if (ctx.impersonation?.mode === "read") {
-        return NextResponse.json({ error: "Read-only support session." }, { status: 403 });
-      }
+      assertAccess(ctx, "suppliers.manage", { isMutation: true });
       if (!isDesktopMode() && contentLength > 500 * 1024) {
         return NextResponse.json({ error: "Bill photo must be <= 500 KB after optimization." }, { status: 400 });
       }

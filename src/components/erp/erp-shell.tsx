@@ -59,6 +59,7 @@ interface NavItem {
   icon: React.ReactNode;
   permission?: PermissionKey;
   roles?: Array<"owner" | "branch_admin" | "worker">;
+  webOnly?: boolean;
 }
 
 export function ErpShell({
@@ -67,6 +68,7 @@ export function ErpShell({
   newEnquiryCount = 0,
   branchOptions,
   initialBranchId,
+  desktop = false,
   children,
 }: {
   ctx: SessionContext;
@@ -74,6 +76,8 @@ export function ErpShell({
   newEnquiryCount?: number;
   branchOptions: BranchRow[];
   initialBranchId: string;
+  /** True inside the Windows app, which has no online shop. */
+  desktop?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -306,8 +310,8 @@ export function ErpShell({
       title: "Customers",
       items: [
         { href: "/dashboard/customers", label: "Customers", icon: <Users className="h-4 w-4" />, permission: "customers.view" },
-        { href: "/dashboard/enquiries", label: "Enquiries", icon: <Inbox className="h-4 w-4" />, permission: "enquiries.view" },
-        { href: "/dashboard/storefront", label: "Website", icon: <Globe className="h-4 w-4" />, permission: "website.manage" },
+        { href: "/dashboard/enquiries", label: "Enquiries", icon: <Inbox className="h-4 w-4" />, permission: "enquiries.view", webOnly: true },
+        { href: "/dashboard/storefront", label: desktop ? "Online Catalogue" : "Website", icon: <Globe className="h-4 w-4" />, permission: "website.manage" },
         { href: "/dashboard/catalogue", label: "PDF Catalogue", icon: <FileText className="h-4 w-4" />, permission: "catalogue.export" },
       ],
     },
@@ -360,6 +364,7 @@ export function ErpShell({
     <div className="space-y-3.5">
       {navGroups.map((group, groupIdx) => {
         const links = group.items.flatMap((item) => {
+          if (item.webOnly && desktop) return [];
           if (item.roles && !item.roles.includes(ctx.user.role)) return [];
           const check = item.permission ? canAccess(ctx, item.permission) : { allowed: true };
           const lockedByFeature = check.reason === "FEATURE_DISABLED";

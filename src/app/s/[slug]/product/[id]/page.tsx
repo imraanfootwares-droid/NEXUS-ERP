@@ -6,6 +6,7 @@ import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { isConfigured } from "@/lib/env";
 import { query } from "@/lib/db";
 import { getPublicAssetUrl } from "@/lib/storage/s3-client";
+import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 
 export const revalidate = 300;
 
@@ -22,6 +23,7 @@ export default async function PublicProductDetailPage({
     : await query("SELECT * FROM public.resolve_tenant_slug($1)", [slug]);
   const tenant = tRes.rows[0];
   if (!tenant || tenant.status !== "active" || !tenant.website_enabled) notFound();
+  if (await isWindowsBusinessOnWeb(tenant.id)) notFound();
 
   const pRes = await query<{
     product_id: string;

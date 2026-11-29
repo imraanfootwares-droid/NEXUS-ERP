@@ -134,7 +134,8 @@ export function PublicCatalogueClient({
   slug: string;
   tenantName: string;
   title: string;
-  pdfUrl: string;
+  /** Null where no PDF is offered. */
+  pdfUrl: string | null;
   whatsappNumber: string;
   enquiryChannel: EnquiryChannel;
   enquiriesEnabled: boolean;
@@ -313,16 +314,18 @@ export function PublicCatalogueClient({
                 <p className="truncate text-[11.5px] text-[#77777d]">{title}</p>
               </div>
               <div className="flex items-center gap-2">
-                <a
-                  href={pdfUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-[#171717] hover:bg-slate-50"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Download PDF</span>
-                  <span className="sm:hidden">PDF</span>
-                </a>
+                {pdfUrl && (
+                  <a
+                    href={pdfUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-[#171717] hover:bg-slate-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Download PDF</span>
+                    <span className="sm:hidden">PDF</span>
+                  </a>
+                )}
                 {(canInbox || canWhatsapp) && (
                   <Button
                     size="sm"
@@ -458,7 +461,7 @@ export function PublicCatalogueClient({
                       className="flex-1 !px-2 !text-[11px]"
                       onClick={() => enquireNow(item)}
                     >
-                      <Send className="h-3 w-3" /> Enquire
+                      <Send className="hidden h-3 w-3 sm:block" /> Enquire
                     </Button>
                   </div>
                 )}

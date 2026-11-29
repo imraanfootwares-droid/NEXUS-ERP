@@ -33,6 +33,7 @@ import { CustomerControlPanel } from "@/components/platform/customer-control-pan
 import { KycApprovalCard } from "@/components/platform/kyc-approval-queue";
 import type { Person } from "@/components/platform/people-access";
 import { PermissionMatrix } from "@/components/platform/permission-matrix";
+import { ONLINE_CATALOGUE_MAX_LIMIT } from "@/lib/online-catalogue/protocol";
 import type { RoleFlags } from "@/lib/platform/permission-data";
 import { toast } from "sonner";
 import { StatTray, StatusPill } from "@/components/ui/spark";
@@ -256,6 +257,7 @@ export function TenantStudioClient({
   const [maxProductPhotos, setMaxProductPhotos] = useState(tenant.max_product_photos ?? 200);
   const [maxRevisionsPerBill, setMaxRevisionsPerBill] = useState(tenant.max_revisions_per_bill ?? 50);
   const [revisionRetentionDays, setRevisionRetentionDays] = useState(tenant.revision_retention_days ?? 180);
+  const [onlineCatalogueLimit, setOnlineCatalogueLimit] = useState(tenant.online_catalogue_limit ?? 50);
   const [customDomain, setCustomDomain] = useState(tenant.custom_domain ?? "");
   const [savingQuotas, setSavingQuotas] = useState(false);
 
@@ -392,6 +394,7 @@ export function TenantStudioClient({
         maxProductPhotos,
         maxRevisionsPerBill,
         revisionRetentionDays,
+        onlineCatalogueLimit: desktop ? onlineCatalogueLimit : undefined,
         customDomain: customDomain || null,
       });
       toast.success("Limits saved.");
@@ -894,6 +897,22 @@ export function TenantStudioClient({
                   <Input type="number" min={min} value={value} onChange={(e) => setValue(Number(e.target.value))} />
                 </div>
               ))}
+              {desktop ? (
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <Label>Online Catalogue Products (0 = off, up to {ONLINE_CATALOGUE_MAX_LIMIT})</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={ONLINE_CATALOGUE_MAX_LIMIT}
+                    value={onlineCatalogueLimit}
+                    onChange={(e) => setOnlineCatalogueLimit(Number(e.target.value))}
+                  />
+                  <p className="mt-1 text-[11.5px] text-[#77777d]">
+                    How many products this shop can publish from its PC. Needs the “Live Website” feature (Tier 4, or
+                    switch it on under Features).
+                  </p>
+                </div>
+              ) : null}
               <div className="sm:col-span-2 lg:col-span-3">
                 <Label>Custom Storefront Domain</Label>
                 <Input value={customDomain} onChange={(e) => setCustomDomain(e.target.value)} placeholder="shop.client.in" />

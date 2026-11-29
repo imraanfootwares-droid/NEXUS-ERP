@@ -150,7 +150,7 @@ export function AddCustomerDialog() {
             </div>
             <p className="text-[11.5px] text-[#77777d]">
               {desktop
-                ? "Their bills, stock and customers are saved on their own PC. You manage the plan from here."
+                ? "Their bills, stock and customers are saved on their own PC, with no phone access. On Tier 4 they can publish a capped online catalogue. You manage the plan from here."
                 : "Their data is saved in your online database. They sign in from any phone or computer browser."}
             </p>
 
