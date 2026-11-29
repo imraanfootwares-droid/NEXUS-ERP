@@ -758,10 +758,10 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       const sf = await import("@/actions/storefront");
       const enq = await import("@/actions/enquiries");
       await sf.updateStorefrontConfigAction({ price_display: "retail", whatsapp_number: "919000000001", hero_title: "New Arrivals" } as any);
-      await sf.updateCatalogueSettingsAction({ catalogue_price_display: "wholesale", whatsapp_number: "919000000001", show_sizes: true, show_brand: true, show_description: true, show_carton_info: true });
+      await sf.updateCatalogueSettingsAction({ catalogue_prices: ["wholesale"], whatsapp_number: "919000000001", show_sizes: true, show_brand: true, show_description: true, show_carton_info: true });
       const cfg = (await one("SELECT storefront_config FROM tenants WHERE id = $1", [state.tenant])).storefront_config;
       expect(cfg.hero_title).toBe("New Arrivals");
-      expect(cfg.catalogue_price_display).toBe("wholesale");
+      expect(cfg.catalogue_prices).toEqual(["wholesale"]);
       await sf.toggleProductWebFlagsAction(state.product, { is_published_web: true, is_new_arrival: true });
       await sf.createQuickCatalogueItemAction({ modelCode: "QUICK-1", name: "Quick Item", retailPrice: 99, wholesalePrice: 80 });
       await enq.updateEnquirySettingsAction({ enquiryChannel: "both", whatsappNumber: "919000000001" });
@@ -1580,7 +1580,7 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       return (await loadPublicOnlineCatalogue(slug))?.catalogue.items.length ?? null;
     };
     const publish = async () =>
-      (await import("@/actions/online-catalogue")).publishOnlineCatalogueAction({ title: "Our Range", whatsapp: "+91 90000 00001", priceMode: "retail" });
+      (await import("@/actions/online-catalogue")).publishOnlineCatalogueAction({ title: "Our Range", whatsapp: "+91 90000 00001", prices: ["retail"], showDescription: true });
     const status = async () => (await import("@/actions/online-catalogue")).getOnlineCatalogueStatusAction();
 
     /** The website: the same code, in web mode, with a small stand-in for photo storage. */
@@ -1678,6 +1678,27 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
         expect(await num("SELECT COUNT(*) FROM pending_uploads WHERE key LIKE '%/online/%'")).toBe(0);
         expect(await visible()).toBe(3);
         expect(await publish(), "too soon").toMatchObject({ ok: false, error: expect.stringContaining("wait a minute") });
+        const online = async () =>
+          (await one("SELECT items FROM online_catalogues WHERE tenant_id = $1", [state.tenant])).items as any[];
+        expect((await online()).every((i) => i.prices.every((p: any) => p.kind === "retail"))).toBe(true);
+
+        const { publishOnlineCatalogueAction } = await import("@/actions/online-catalogue");
+        await db.query("UPDATE products SET description = 'Soft sole sandal' WHERE id = $1", [products[0].id]);
+        await age();
+        expect(
+          await publishOnlineCatalogueAction({ title: "Our Range", whatsapp: "919000000001", prices: [], showDescription: true })
+        ).toMatchObject({ ok: true });
+        let items = await online();
+        expect(items.every((i) => i.price === null && i.prices.length === 0), JSON.stringify(items)).toBe(true);
+        expect(items.map((i) => i.description)).toContain("Soft sole sandal");
+
+        await age();
+        expect(
+          await publishOnlineCatalogueAction({ title: "Our Range", whatsapp: "919000000001", prices: ["cost", "mrp"], showDescription: false })
+        ).toMatchObject({ ok: true });
+        items = await online();
+        expect(items.flatMap((i) => i.prices.map((p: any) => p.kind)).sort()).toContain("cost");
+        expect(items.every((i) => i.description === null && i.price === (i.prices.find((p: any) => p.kind === "mrp")?.amount ?? null))).toBe(true);
 
         // A lower cap shortens the public page at once and refuses a longer publish.
         await age();
@@ -1714,6 +1735,128 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
         await shopSet("desktop_device_token_hash = 'someone-else'");
         expect(await status(), "an unlinked PC").toMatchObject({ ok: false, error: expect.stringContaining("not linked") });
       });
+    }, 120_000);
+  });
+
+  describe("the prices a catalogue shows", () => {
+    // Amounts that appear nowhere else in a PDF.
+    const AMOUNT = { mrp: "888.81", retail: "555.52", wholesale: "333.33", cost: "111.14" };
+    type Kind = keyof typeof AMOUNT;
+    /** The words printed in a PDF. */
+    const words = async (res: Response) => {
+      expect(res.status).toBe(200);
+      const { inflateSync } = await import("zlib");
+      const raw = Buffer.from(await res.arrayBuffer());
+      const text = raw.toString("latin1");
+      let out = "";
+      for (const found of text.matchAll(/stream\r?\n/g)) {
+        const from = found.index + found[0].length;
+        const to = text.indexOf("endstream", from);
+        try {
+          const page = inflateSync(raw.subarray(from, to)).toString("latin1");
+          for (const block of page.matchAll(/\[([^\]]*)\]\s*TJ/g)) {
+            for (const hex of block[1].matchAll(/<([0-9a-fA-F]+)>/g)) out += Buffer.from(hex[1], "hex").toString("latin1");
+            out += "\n";
+          }
+        } catch {
+          // Pictures and fonts are not words.
+        }
+      }
+      return out;
+    };
+    const shown = (text: string) => (Object.keys(AMOUNT) as Kind[]).filter((k) => text.includes(AMOUNT[k])).sort();
+    const save = async (prices: Kind[]) =>
+      (await import("@/actions/storefront")).updateCatalogueSettingsAction({
+        catalogue_prices: prices, whatsapp_number: "919000000001",
+        show_sizes: true, show_brand: true, show_description: true, show_carton_info: true,
+      });
+
+    it("prints only the chosen prices, and a visitor cannot ask for others", async () => {
+      await applyLicence();
+      const inv = await import("@/actions/inventory");
+      const made = await inv.createProductWithVariantsAction({
+        modelCode: "PRICE-1", name: "Price Shoe", category: "Sandals", uom: "PAIR", hsnCode: "6403", gstRate: 5, customFields: {},
+        costPrice: Number(AMOUNT.cost), mrp: Number(AMOUNT.mrp), sellingPrice: Number(AMOUNT.retail),
+        wholesalePrice: Number(AMOUNT.wholesale), lowStockThreshold: 1,
+        combinations: [{ size: "6" }], openingStock: { branchId: state.branch, quantity: 1 },
+      });
+      const product = (made as any).productId;
+      await db.query("UPDATE products SET is_new_arrival = false WHERE tenant_id = $1", [state.tenant]);
+      await db.query("UPDATE products SET is_new_arrival = true, description = 'Soft sole sandal' WHERE id = $1", [product]);
+
+      const shop = (await one("SELECT slug FROM tenants WHERE id = $1", [state.tenant])).slug as string;
+      const route = await import("@/app/api/public/catalogue/[slug]/route");
+      const download = (query = "") =>
+        call(route.GET as any, request(`/api/public/catalogue/${shop}?new_only=1${query}`), params({ slug: shop }));
+      const asVisitor = async <T>(run: () => Promise<T>) => {
+        const mine = new Map(jar);
+        jar.clear();
+        try {
+          return await run();
+        } finally {
+          for (const [k, v] of mine) jar.set(k, v);
+        }
+      };
+
+      await save(["mrp", "wholesale"]);
+      expect(shown(await words(await download()))).toEqual(["mrp", "wholesale"]);
+      // The signed-in shop may download other prices without saving them.
+      const own = await download("&prices=cost,retail");
+      expect(own.headers.get("cache-control")).toContain("no-store");
+      expect(shown(await words(own))).toEqual(["cost", "retail"]);
+      // Anyone else gets the saved prices, whatever the address says.
+      for (const ask of ["&prices=cost,retail", "&price=wholesale", "&prices=none"]) {
+        expect(shown(await words(await asVisitor(() => download(ask)))), ask).toEqual(["mrp", "wholesale"]);
+      }
+
+      await save([]);
+      const bare = await words(await download());
+      expect(shown(bare)).toEqual([]);
+      expect(bare).toContain("Price Shoe");
+      expect(bare).toContain("Soft sole sandal");
+      expect(shown(await words(await asVisitor(() => download("&prices=cost"))))).toEqual([]);
+
+      await save(["mrp", "retail", "wholesale", "cost"]);
+      expect(shown(await words(await download()))).toEqual(["cost", "mrp", "retail", "wholesale"]);
+
+      // The dashboard's own PDF follows the same choice.
+      const docs = await import("@/app/api/documents/[type]/[id]/route");
+      const mine = await call(
+        docs.GET as any,
+        request(`/api/documents/catalogue/${state.tenant}?new_only=1&prices=retail`),
+        params({ type: "catalogue", id: state.tenant })
+      );
+      expect(shown(await words(mine))).toEqual(["retail"]);
+
+      // The shared page sends the browser only the saved prices.
+      await save(["retail"]);
+      const target = process.env.DEPLOYMENT_TARGET;
+      try {
+        process.env.DEPLOYMENT_TARGET = "cloudflare";
+        await db.query("UPDATE tenants SET app_channel = 'web' WHERE id = $1", [state.tenant]);
+        const { default: CataloguePage } = await import("@/app/s/[slug]/catalogue/page");
+        const page: any = await CataloguePage({
+          params: Promise.resolve({ slug: shop }),
+          searchParams: Promise.resolve({ new_only: "1", price: "wholesale", prices: "cost" } as any),
+        });
+        const item = page.props.items.find((i: any) => i.model_code === "PRICE-1");
+        expect(item.prices).toEqual([{ kind: "retail", amount: Number(AMOUNT.retail) }]);
+        expect(item.description).toBe("Soft sole sandal");
+        for (const kind of ["cost", "mrp", "wholesale"] as const) {
+          expect(JSON.stringify(page.props), kind).not.toContain(AMOUNT[kind]);
+        }
+      } finally {
+        process.env.DEPLOYMENT_TARGET = target;
+        await db.query("UPDATE tenants SET app_channel = 'desktop' WHERE id = $1", [state.tenant]);
+      }
+
+      // Saving the website or enquiry settings keeps the catalogue's choice.
+      await (await import("@/actions/enquiries")).updateEnquirySettingsAction({ enquiryChannel: "both", whatsappNumber: "919000000001" });
+      await (await import("@/actions/storefront")).updateStorefrontConfigAction({
+        price_display: "hide", whatsapp_number: "919000000001", hero_title: "New Arrivals", hero_subtitle: "",
+      });
+      const cfg = (await one("SELECT storefront_config FROM tenants WHERE id = $1", [state.tenant])).storefront_config;
+      expect(cfg.catalogue_prices).toEqual(["retail"]);
     }, 120_000);
   });
 

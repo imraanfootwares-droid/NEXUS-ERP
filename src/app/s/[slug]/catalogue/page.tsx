@@ -4,21 +4,20 @@ import {
   PublicCatalogueClient,
   type PublicCatalogueItem,
 } from "@/components/storefront/public-catalogue-client";
+import { cataloguePriceKinds, loadProductPrices, pickPrices } from "@/lib/catalog/prices";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { isConfigured, isDesktopMode } from "@/lib/env";
-import { query } from "@/lib/db";
+import { query, withTenantTx } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import { shopTag } from "@/lib/storefront/refresh";
 import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
-import type { EnquiryChannel, PriceDisplayMode, StorefrontConfig } from "@/types/database";
-
-const PRICE_MODES = ["retail", "wholesale", "hide"] as const;
+import type { EnquiryChannel, StorefrontConfig } from "@/types/database";
 
 /**
  * The page reads ?options, so it cannot be saved whole. What it reads from the
  * database is saved instead: at most one read per shop and option in five minutes.
  */
-function loadShopCatalogue(slug: string, onlyNew: boolean, askedPrice: PriceDisplayMode | null) {
+function loadShopCatalogue(slug: string, onlyNew: boolean) {
   return unstable_cache(
     async () => {
       const tRes = await query<{
@@ -38,8 +37,9 @@ function loadShopCatalogue(slug: string, onlyNew: boolean, askedPrice: PriceDisp
       }
       if (await isWindowsBusinessOnWeb(tenant.id)) return null;
 
-      const rawPrice = askedPrice || tenant.storefront_config?.catalogue_price_display || "retail";
-      const priceMode: PriceDisplayMode = rawPrice === "wholesale" || rawPrice === "hide" ? rawPrice : "retail";
+      // Only the shop's saved choice: the address cannot ask for other prices.
+      const priceKinds = cataloguePriceKinds(tenant.storefront_config);
+      const showDescription = tenant.storefront_config?.show_description ?? true;
 
       const pRes = await query<{
         product_id: string;
@@ -50,16 +50,26 @@ function loadShopCatalogue(slug: string, onlyNew: boolean, askedPrice: PriceDisp
         description: string | null;
         is_new_arrival: boolean;
         primary_image_key: string | null;
-        display_price: string | null;
       }>(
-        "SELECT product_id, model_code, name, category, brand, description, is_new_arrival, primary_image_key, display_price FROM public.public_catalogue_products($1, $2, $3)",
-        [tenant.id, onlyNew, priceMode]
+        "SELECT product_id, model_code, name, category, brand, description, is_new_arrival, primary_image_key FROM public.public_catalogue_products($1, $2, 'hide')",
+        [tenant.id, onlyNew]
       );
+      const prices = priceKinds.length
+        ? await withTenantTx({ tenantId: tenant.id, isPlatformAdmin: false }, (client) =>
+            loadProductPrices(client, tenant.id)
+          )
+        : null;
 
       // Cloudflare limits how long a page may take; the Windows app lists every product.
-      return { tenant, priceMode, listed: isDesktopMode() ? pRes.rows : pRes.rows.slice(0, 150) };
+      const rows = isDesktopMode() ? pRes.rows : pRes.rows.slice(0, 150);
+      const listed = rows.map((r) => ({
+        ...r,
+        description: showDescription ? r.description : null,
+        prices: pickPrices(prices?.get(r.product_id), priceKinds),
+      }));
+      return { tenant, priceKinds, listed };
     },
-    ["shop-catalogue", slug, onlyNew ? "new" : "all", askedPrice ?? ""],
+    ["shop-catalogue-v2", slug, onlyNew ? "new" : "all"],
     { revalidate: 300, tags: [shopTag(slug)] }
   )();
 }
@@ -69,7 +79,7 @@ export default async function PublicCataloguePage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ new_only?: string; price?: string; title?: string }>;
+  searchParams: Promise<{ new_only?: string; title?: string }>;
 }) {
   if (!isConfigured.db && !isDevPreviewAllowed()) notFound();
   const { slug } = await params;
@@ -77,11 +87,10 @@ export default async function PublicCataloguePage({
 
   // Only the known options reach the saved copy, so made-up addresses cannot multiply it.
   const onlyNew = sp.new_only === "1";
-  const askedPrice = sp.price ? PRICE_MODES.find((m) => m === sp.price) ?? "retail" : null;
 
-  const found = await loadShopCatalogue(slug, onlyNew, askedPrice);
+  const found = await loadShopCatalogue(slug, onlyNew);
   if (!found) notFound();
-  const { tenant, priceMode, listed } = found;
+  const { tenant, priceKinds, listed } = found;
   const title = sp.title || `${tenant.name} — Product Catalogue`;
 
   const items: PublicCatalogueItem[] = listed.map((p) => ({
@@ -93,7 +102,7 @@ export default async function PublicCataloguePage({
     description: p.description,
     is_new_arrival: p.is_new_arrival,
     thumb_url: p.primary_image_key ? getPublicAssetUrl(deriveThumbKey(p.primary_image_key)) : null,
-    display_price: p.display_price != null ? Number(p.display_price) : null,
+    prices: p.prices,
   }));
 
   const wa = tenant.storefront_config?.whatsapp_number ?? "";
@@ -102,13 +111,13 @@ export default async function PublicCataloguePage({
 
   const pdfParams = new URLSearchParams({
     new_only: onlyNew ? "1" : "0",
-    price: priceMode,
     title,
     download: "1",
   });
 
   return (
     <PublicCatalogueClient
+      showPrices={priceKinds.length > 0}
       slug={tenant.slug}
       tenantName={tenant.name}
       title={title}

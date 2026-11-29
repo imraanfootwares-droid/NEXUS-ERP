@@ -1,5 +1,11 @@
 ﻿import React from "react";
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
+import {
+  CATALOGUE_PRICE_LABEL,
+  formatRupees,
+  type CataloguePrice,
+  type CataloguePriceKind,
+} from "@/lib/catalog/prices";
 import { amountInWordsIndian } from "@/lib/gst/calculator";
 import { GOODS_COPIES, sharedRate, taxSummary } from "@/lib/gst/summary";
 import { inBackground } from "@/lib/pdf/in-background";
@@ -362,7 +368,8 @@ export interface CataloguePdfData {
   subtitle?: string;
   whatsapp: string;
   catalogueUrl?: string;
-  priceLabel: "Retail" | "Wholesale" | "Hide";
+  /** The prices the shop chose. Empty: photos and descriptions only. */
+  priceKinds: CataloguePriceKind[];
   items: Array<{
     name: string;
     modelCode: string;
@@ -372,7 +379,7 @@ export interface CataloguePdfData {
     isNewArrival?: boolean;
     pcsPerCarton?: number | null;
     imageUrl?: string | null;
-    price?: number | null;
+    prices: CataloguePrice[];
     sizes?: string;
   }>;
 }
@@ -485,7 +492,10 @@ export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffe
             }}
           >
             <Text style={{ fontSize: 7.5, fontWeight: "bold", color: "#64748b", textTransform: "uppercase" }}>
-              {data.items.length} Products{data.priceLabel !== "Hide" ? ` | ${data.priceLabel} Prices` : ""}
+              {data.items.length} Products
+              {data.priceKinds.length
+                ? ` | ${data.priceKinds.map((k) => CATALOGUE_PRICE_LABEL[k]).join(" + ")} Prices`
+                : ""}
             </Text>
             {data.whatsapp ? (
               <Text style={{ fontSize: 8.5, fontWeight: "bold", color: "#0f766e", marginTop: 3 }}>
@@ -511,9 +521,11 @@ export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffe
         >
           {items.map((it, idx) => {
             const metaParts = [it.modelCode, it.category || "", it.brand || ""].filter(Boolean);
+            // Without prices the description gets the room they would take.
+            const descLimit = data.priceKinds.length ? 88 : 150;
             const shortDesc =
               it.description && it.description.trim().length > 0
-                ? it.description.trim().slice(0, 88) + (it.description.trim().length > 88 ? "..." : "")
+                ? it.description.trim().slice(0, descLimit) + (it.description.trim().length > descLimit ? "..." : "")
                 : null;
 
             return (
@@ -624,13 +636,13 @@ export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffe
                 )}
 
                 {shortDesc && (
-                  <Text style={{ fontSize: 7.5, color: "#64748b", marginTop: 4, lineHeight: 1.3, maxLines: 2, textOverflow: "ellipsis" }}>
+                  <Text style={{ fontSize: 7.5, color: "#64748b", marginTop: 4, lineHeight: 1.3, maxLines: data.priceKinds.length ? 2 : 4, textOverflow: "ellipsis" }}>
                     {cleanAscii(shortDesc)}
                   </Text>
                 )}
 
-                {/* Price Footer */}
-                {data.priceLabel !== "Hide" && it.price != null && (
+                {/* Price Footer: one price large, several side by side under their names */}
+                {it.prices.length === 1 ? (
                   <View
                     style={{
                       marginTop: "auto",
@@ -643,7 +655,7 @@ export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffe
                     }}
                   >
                     <Text style={{ fontSize: 12, fontWeight: "bold", color: "#171717" }}>
-                      Rs. {Number(it.price).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(Number(it.price)) ? 0 : 2, maximumFractionDigits: 2 })}
+                      Rs. {formatRupees(it.prices[0].amount)}
                     </Text>
                     <View
                       style={{
@@ -654,11 +666,31 @@ export async function renderCatalogueHere(data: CataloguePdfData): Promise<Buffe
                       }}
                     >
                       <Text style={{ fontSize: 7, fontWeight: "bold", color: "#475569" }}>
-                        {data.priceLabel}
+                        {CATALOGUE_PRICE_LABEL[it.prices[0].kind]}
                       </Text>
                     </View>
                   </View>
-                )}
+                ) : it.prices.length > 1 ? (
+                  <View
+                    style={{
+                      marginTop: "auto",
+                      paddingTop: 5,
+                      borderTopWidth: 1,
+                      borderTopColor: "#f1f5f9",
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                    }}
+                  >
+                    {it.prices.map((price) => (
+                      <View key={price.kind}>
+                        <Text style={{ fontSize: 6.5, color: "#64748b" }}>{CATALOGUE_PRICE_LABEL[price.kind]}</Text>
+                        <Text style={{ fontSize: 8.5, fontWeight: "bold", color: "#171717", marginTop: 1 }}>
+                          Rs. {formatRupees(price.amount)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
               </View>
             );
           })}

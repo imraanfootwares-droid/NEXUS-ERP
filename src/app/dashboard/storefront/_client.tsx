@@ -38,6 +38,8 @@ import { Form,
 } from "@/components/ui/primitives";
 import { uploadProductPhotoToStorage } from "@/lib/storage/image-compress";
 import { WhatsAppPhoneInput } from "@/components/ui/whatsapp-phone-input";
+import { PricePicker } from "@/components/storefront/price-picker";
+import { cataloguePriceKinds, priceParam, type CataloguePriceKind } from "@/lib/catalog/prices";
 import type { EnquiryChannel, PriceDisplayMode, TenantRow } from "@/types/database";
 
 type StorefrontProductRow = {
@@ -75,7 +77,7 @@ export function StorefrontHubClient({
   const cfg = tenant.storefront_config;
 
   const [priceDisplay, setPriceDisplay] = useState<PriceDisplayMode>(cfg?.price_display ?? "retail");
-  const [catPriceDisplay, setCatPriceDisplay] = useState<PriceDisplayMode>(cfg?.catalogue_price_display ?? "retail");
+  const [catPrices, setCatPrices] = useState<CataloguePriceKind[]>(() => cataloguePriceKinds(cfg));
   const [whatsapp, setWhatsapp] = useState(cfg?.whatsapp_number ?? "");
   const [enquiryChannel, setEnquiryChannel] = useState<EnquiryChannel>(
     cfg?.enquiry_channel ?? (cfg?.whatsapp_number ? "both" : "inbox")
@@ -109,13 +111,13 @@ export function StorefrontHubClient({
 
   const catQuery = new URLSearchParams({
     new_only: newOnly ? "1" : "0",
-    price: catPriceDisplay,
     title: catTitle,
   }).toString();
 
   const webPath = `/s/${tenant.slug}`;
   const publicCataloguePath = `/s/${tenant.slug}/catalogue?${catQuery}`;
-  const publicPdfPath = `/api/public/catalogue/${encodeURIComponent(tenant.slug)}?${catQuery}`;
+  // The signed-in download uses the prices ticked now; the shared link uses the saved ones.
+  const publicPdfPath = `/api/public/catalogue/${encodeURIComponent(tenant.slug)}?${catQuery}&prices=${priceParam(catPrices)}`;
 
   const webUrl = origin ? `${origin}${webPath}` : webPath;
   const publicCatalogueUrl = origin ? `${origin}${publicCataloguePath}` : publicCataloguePath;
@@ -410,7 +412,6 @@ export function StorefrontHubClient({
                   try {
                     await updateStorefrontConfigAction({
                       price_display: priceDisplay,
-                      catalogue_price_display: catPriceDisplay,
                       whatsapp_number: whatsapp,
                       enquiry_channel: enquiryChannel,
                       hero_title: heroTitle,
@@ -514,7 +515,7 @@ export function StorefrontHubClient({
                   setSavingConfig(true);
                   try {
                     await updateCatalogueSettingsAction({
-                      catalogue_price_display: catPriceDisplay,
+                      catalogue_prices: catPrices,
                       whatsapp_number: whatsapp,
                       show_sizes: showSizes,
                       show_brand: showBrand,
@@ -550,19 +551,16 @@ export function StorefrontHubClient({
                 <Label>Catalogue Title</Label>
                 <Input value={catTitle} onChange={(e) => setCatTitle(e.target.value)} />
               </div>
-              <div>
-                <Label>Prices in PDF</Label>
-                <Select
-                  value={catPriceDisplay}
-                  onChange={(e) => setCatPriceDisplay(e.target.value as PriceDisplayMode)}
-                >
-                  <option value="retail">Retail Price</option>
-                  <option value="wholesale">Wholesale Price</option>
-                  <option value="hide">Hide Prices</option>
-                </Select>
-              </div>
               <div className="pb-1.5">
                 <Switch checked={newOnly} onCheckedChange={setNewOnly} label="Only New Arrivals" />
+              </div>
+              <div className="sm:col-span-3">
+                <PricePicker label="Prices shown in the catalogue" value={catPrices} onChange={setCatPrices} />
+                {localOnly ? null : (
+                  <p className="mt-1 text-[11.5px] text-[#77777d]">
+                    Download PDF uses what you tick now. Press Save to change what buyers see on your shared link.
+                  </p>
+                )}
               </div>
               <div className="sm:col-span-3">
                 <Label>WhatsApp number printed in the catalogue</Label>

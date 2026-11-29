@@ -14,6 +14,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { Form, Badge, Button, Dialog, Input, Label } from "@/components/ui/primitives";
+import {
+  CATALOGUE_PRICE_LABEL,
+  enquiryPrice,
+  formatRupees,
+  type CataloguePrice,
+} from "@/lib/catalog/prices";
 import type { EnquiryChannel } from "@/types/database";
 
 export interface PublicCatalogueItem {
@@ -25,7 +31,8 @@ export interface PublicCatalogueItem {
   description: string | null;
   is_new_arrival: boolean;
   thumb_url: string | null;
-  display_price: number | null;
+  /** Only the prices the shop chose to show. */
+  prices: CataloguePrice[];
 }
 
 interface InquirySelection {
@@ -33,6 +40,8 @@ interface InquirySelection {
   name: string;
   model_code: string;
   price: number | null;
+  /** Which price that is, such as "Wholesale". */
+  priceLabel: string | null;
   qty: number;
 }
 
@@ -121,6 +130,40 @@ function CatalogueQtyStepper({
   );
 }
 
+/** One price is shown large; several are listed with their names. */
+function ItemPrices({ prices }: { prices: CataloguePrice[] }) {
+  if (prices.length === 0) {
+    return (
+      <div className="mt-2">
+        <Badge variant="default">Price on Enquiry</Badge>
+      </div>
+    );
+  }
+  if (prices.length === 1) {
+    const [only] = prices;
+    return (
+      <p className="mt-2 font-display text-sm font-bold text-sky-700">
+        ₹{formatRupees(only.amount)}
+        {only.kind === "retail" ? null : (
+          <span className="ml-1 font-sans text-[10.5px] font-medium text-slate-500">
+            {CATALOGUE_PRICE_LABEL[only.kind]}
+          </span>
+        )}
+      </p>
+    );
+  }
+  return (
+    <dl className="mt-2 space-y-0.5">
+      {prices.map((price) => (
+        <div key={price.kind} className="flex items-baseline justify-between gap-2">
+          <dt className="text-[10.5px] font-medium text-slate-500">{CATALOGUE_PRICE_LABEL[price.kind]}</dt>
+          <dd className="font-display text-[13px] font-bold text-sky-700">₹{formatRupees(price.amount)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function PublicCatalogueClient({
   slug,
   tenantName,
@@ -130,6 +173,7 @@ export function PublicCatalogueClient({
   enquiryChannel,
   enquiriesEnabled,
   items,
+  showPrices,
 }: {
   slug: string;
   tenantName: string;
@@ -140,6 +184,8 @@ export function PublicCatalogueClient({
   enquiryChannel: EnquiryChannel;
   enquiriesEnabled: boolean;
   items: PublicCatalogueItem[];
+  /** False for a catalogue of photos and descriptions only. */
+  showPrices: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
@@ -191,6 +237,18 @@ export function PublicCatalogueClient({
     });
   };
 
+  const newSelection = (item: PublicCatalogueItem): InquirySelection => {
+    const quoted = enquiryPrice(item.prices);
+    return {
+      product_id: item.product_id,
+      name: item.name,
+      model_code: item.model_code,
+      price: quoted?.amount ?? null,
+      priceLabel: quoted ? CATALOGUE_PRICE_LABEL[quoted.kind] : null,
+      qty: 1,
+    };
+  };
+
   const addItem = (item: PublicCatalogueItem) => {
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.product_id === item.product_id);
@@ -201,13 +259,7 @@ export function PublicCatalogueClient({
       }
       return [
         ...prev,
-        {
-          product_id: item.product_id,
-          name: item.name,
-          model_code: item.model_code,
-          price: item.display_price,
-          qty: 1,
-        },
+        newSelection(item),
       ];
     });
   };
@@ -217,13 +269,7 @@ export function PublicCatalogueClient({
       if (prev.some((c) => c.product_id === item.product_id)) return prev;
       return [
         ...prev,
-        {
-          product_id: item.product_id,
-          name: item.name,
-          model_code: item.model_code,
-          price: item.display_price,
-          qty: 1,
-        },
+        newSelection(item),
       ];
     });
     setSubmitted(false);
@@ -236,7 +282,7 @@ export function PublicCatalogueClient({
       `Hello ${tenantName}, I would like to enquire about your catalogue:`,
       ...cart.map(
         (c, i) =>
-          `${i + 1}. ${c.name} (${c.model_code}) x ${c.qty}${c.price != null ? ` @ ₹${c.price}` : ""}`
+          `${i + 1}. ${c.name} (${c.model_code}) x ${c.qty}${c.price != null ? ` @ ₹${c.price} (${c.priceLabel})` : ""}`
       ),
     ];
     if (customerName.trim()) lines.push(`Name: ${customerName.trim()}`);
@@ -426,15 +472,14 @@ export function PublicCatalogueClient({
                       {item.model_code}
                       {item.category ? ` • ${item.category}` : ""}
                     </p>
-                    <div className="mt-2 flex items-center justify-between">
-                      {item.display_price != null ? (
-                        <span className="font-display text-sm font-bold text-sky-700">
-                          ₹{Number(item.display_price).toLocaleString("en-IN")}
-                        </span>
-                      ) : (
-                        <Badge variant="default">Price on Enquiry</Badge>
-                      )}
-                    </div>
+                    {item.description ? (
+                      <p
+                        className={`mt-1 text-[11px] leading-snug text-slate-600 ${showPrices ? "line-clamp-2" : "line-clamp-4"}`}
+                      >
+                        {item.description}
+                      </p>
+                    ) : null}
+                    {showPrices ? <ItemPrices prices={item.prices} /> : null}
                   </div>
                 </div>
 

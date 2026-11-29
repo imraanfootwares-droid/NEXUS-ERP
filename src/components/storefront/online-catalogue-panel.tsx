@@ -10,12 +10,14 @@ import {
   unpublishOnlineCatalogueAction,
 } from "@/actions/online-catalogue";
 import { toggleProductWebFlagsAction } from "@/actions/storefront";
+import { PricePicker } from "@/components/storefront/price-picker";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
-import { Alert, Button, Input, Label, Select, Switch } from "@/components/ui/primitives";
+import { Alert, Button, Input, Label, Switch } from "@/components/ui/primitives";
 import { WhatsAppPhoneInput } from "@/components/ui/whatsapp-phone-input";
+import { onlinePriceKinds, type CataloguePriceKind } from "@/lib/catalog/prices";
 import type { OnlineCatalogueStatus } from "@/lib/online-catalogue/protocol";
 import type { loadShowcaseProducts } from "@/lib/storefront/showcase-products";
-import type { PriceDisplayMode, TenantRow } from "@/types/database";
+import type { TenantRow } from "@/types/database";
 
 type Product = Awaited<ReturnType<typeof loadShowcaseProducts>>[number];
 
@@ -31,7 +33,8 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
   const [savingId, setSavingId] = useState<string | null>(null);
   const [title, setTitle] = useState(cfg?.online_title ?? `${tenant.name} — Catalogue`);
   const [whatsapp, setWhatsapp] = useState(cfg?.whatsapp_number ?? "");
-  const [priceMode, setPriceMode] = useState<PriceDisplayMode>(cfg?.catalogue_price_display ?? "retail");
+  const [prices, setPrices] = useState<CataloguePriceKind[]>(() => onlinePriceKinds(cfg));
+  const [showDescription, setShowDescription] = useState(cfg?.show_description ?? true);
 
   const chosen = products.filter((p) => p.is_published_web).length;
   const limit = status?.limit ?? null;
@@ -62,7 +65,7 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
   const publish = async () => {
     setBusy("publish");
     try {
-      const res = await publishOnlineCatalogueAction({ title, whatsapp, priceMode });
+      const res = await publishOnlineCatalogueAction({ title, whatsapp, prices, showDescription });
       if (!res.ok) {
         toast.error(res.error, { duration: 10000 });
         setBusy(null);
@@ -223,7 +226,7 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t border-[#ececee] pt-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 border-t border-[#ececee] pt-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="oc-title">Catalogue Title</Label>
               <Input id="oc-title" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
@@ -232,13 +235,12 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
               <Label>WhatsApp Number for Buyers</Label>
               <WhatsAppPhoneInput value={whatsapp} onChange={setWhatsapp} />
             </div>
-            <div>
-              <Label>Prices Online</Label>
-              <Select value={priceMode} onChange={(e) => setPriceMode(e.target.value as PriceDisplayMode)}>
-                <option value="retail">Show Retail Price</option>
-                <option value="wholesale">Show Wholesale Price</option>
-                <option value="hide">Hide Prices</option>
-              </Select>
+          </div>
+
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <PricePicker label="Prices shown online" value={prices} onChange={setPrices} />
+            <div className="pt-5">
+              <Switch checked={showDescription} onCheckedChange={setShowDescription} label="Show descriptions" />
             </div>
           </div>
 

@@ -113,7 +113,7 @@ One shop has one PC. For a different PC press **Allow a new PC** first. For a fo
 4. Share `dist-desktop/Nexus ERP Setup <version>.exe`. Windows SmartScreen may ask on first run:
    **More info → Run anyway** (the installer is not code-signed).
 
-Use version 1.7.0 or newer. Older installers miss billing, printing and update fixes, and have no online catalogue.
+Use version 1.8.0 or newer. Older installers miss billing, printing and update fixes, and cannot choose catalogue prices.
 
 > Installers built before version 1.1.0 contained the private key. Do not share them. If one was already
 > shared, create a new key pair (`npm run license:admin -- keygen --force`) before steps 2–4.

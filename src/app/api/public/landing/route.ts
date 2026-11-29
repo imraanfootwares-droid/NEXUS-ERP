@@ -36,6 +36,7 @@ export async function GET() {
     summary: TIER_META[key].summary,
     maxUsers: TIER_META[key].maxUsers,
     maxBranches: TIER_META[key].maxBranches,
+    maxBillsPerYear: TIER_META[key].maxBillsPerYear,
   }));
 
   const features = FEATURE_KEYS.map((key) => {

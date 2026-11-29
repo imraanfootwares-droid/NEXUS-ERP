@@ -1,6 +1,6 @@
 # Nexus ERP — Complete User Guide
 
-Version 1.7.0 · Web app and Windows app · Words in **bold** are the buttons and boxes you see on screen.
+Version 1.8.0 · Web app and Windows app · Words in **bold** are the buttons and boxes you see on screen.
 
 ## Contents
 
@@ -687,12 +687,12 @@ Online Catalogue → switch on Show Online → WhatsApp number → Publish Onlin
 
 1. Open **Online Catalogue** in the menu.
 2. Switch on **Show Online** for each product (up to your limit, normally 50). **New Arrival** products are listed first.
-3. Check **Catalogue Title**, **WhatsApp Number for Buyers** and **Prices Online**.
+3. Check **Catalogue Title** and **WhatsApp Number for Buyers**. Under **Prices shown online** pick any of **MRP, Retail, Wholesale, Cost**, or **No prices**, and switch **Show descriptions** on or off.
 4. Press **Publish Online**, then **Copy Link**.
 5. After changing products or prices, press **Update Online Catalogue** (wait a minute between publishes).
 6. **Remove from Internet** takes it down.
 
-What goes online: product name, model code, category, price (unless hidden) and one small photo. Bills, stock, customers and cost prices never leave the PC. Buyers enquire on WhatsApp; there is no online inbox.
+What goes online: product name, model code, category, description (if shown), the prices you picked and one small photo. Bills, stock and customers never leave the PC, and a price you did not pick (including cost) is not sent. Buyers enquire on WhatsApp; there is no online inbox.
 
 The page is hidden if the account is blocked, the renewal is overdue past the 2 days' grace, the plan no longer includes it, or the limit is 0. A lower limit shows fewer products. Publishing and removing show to visitors at once. Changes made by the Super Admin can take about 5 minutes, and the first visitor after that may still see the old page.
 
@@ -700,7 +700,14 @@ After the Super Admin switches the feature on, the shop PC picks it up within 30
 
 ### PDF Catalogue (T3, T4)
 
-**PDF Catalogue** → title, prices (Retail, Wholesale or Hide), WhatsApp number, what to show → **Save** → **Preview Catalogue** → **Download PDF** or **Copy Catalogue Link**. The web app puts up to 150 products in one PDF. The Windows app only makes the PDF file; use **Online Catalogue** for a link.
+**PDF Catalogue** → title, **Prices shown in the catalogue**, WhatsApp number, what to show → **Save** → **Preview Catalogue** → **Download PDF** or **Copy Catalogue Link**. The web app puts up to 150 products in one PDF. The Windows app only makes the PDF file; use **Online Catalogue** for a link.
+
+**Prices:** tick any of **MRP, Retail, Wholesale, Cost**, or **No prices** for a catalogue of photos and descriptions only (keep **Description** switched on). Where sizes differ in price, the lowest is shown; a price left at zero is left out.
+
+- **Download PDF** uses what is ticked at that moment.
+- The shared catalogue link (and the website's PDF button) shows only the prices you **saved**. Nobody can ask for other prices by changing the link.
+- **Cost** is what you pay. To make a private price list with cost, tick it and press **Download PDF** without saving.
+- An enquiry quotes the Retail price, otherwise Wholesale, otherwise MRP, never the cost.
 
 ### Enquiries (web app, T4)
 

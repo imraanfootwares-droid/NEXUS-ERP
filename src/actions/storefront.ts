@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { assertAccess, canAccess } from "@/lib/auth/access";
+import { cleanPriceKinds } from "@/lib/catalog/prices";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
 import { withTenantTx } from "@/lib/db";
@@ -17,10 +18,11 @@ export async function updateStorefrontConfigAction(config: StorefrontConfig) {
   await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
-      await client.query("UPDATE public.tenants SET storefront_config = $1 WHERE id = $2", [
-        JSON.stringify(config),
-        ctx.tenant.id,
-      ]);
+      // Only what this screen sends changes; settings saved elsewhere are kept.
+      await client.query(
+        "UPDATE public.tenants SET storefront_config = COALESCE(storefront_config, '{}'::jsonb) || $1::jsonb WHERE id = $2",
+        [JSON.stringify(config), ctx.tenant.id]
+      );
     }
   );
 
@@ -33,13 +35,13 @@ export async function updateStorefrontConfigAction(config: StorefrontConfig) {
 export async function updateCatalogueSettingsAction(
   settings: Pick<
     StorefrontConfig,
-    "catalogue_price_display" | "whatsapp_number" | "show_sizes" | "show_brand" | "show_description" | "show_carton_info"
+    "catalogue_prices" | "whatsapp_number" | "show_sizes" | "show_brand" | "show_description" | "show_carton_info"
   >
 ) {
   const ctx = await getServerSessionContext();
   assertAccess(ctx, "catalogue.export", { isMutation: true });
   const allowed = {
-    catalogue_price_display: settings.catalogue_price_display,
+    catalogue_prices: cleanPriceKinds(settings.catalogue_prices),
     whatsapp_number: settings.whatsapp_number,
     show_sizes: settings.show_sizes,
     show_brand: settings.show_brand,

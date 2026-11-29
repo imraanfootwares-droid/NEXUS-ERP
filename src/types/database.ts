@@ -1,3 +1,4 @@
+import type { CataloguePriceKind } from "@/lib/catalog/prices";
 import type { FeatureKey, PermissionKey, TenantRole, TenantStatus, TierKey } from "@/lib/constants/saas";
 
 export type UiStyleKey = "style_1" | "style_2" | "style_3" | "style_4" | "style_5";
@@ -92,7 +93,12 @@ export interface StorefrontConfig {
   whatsapp_number: string;
   hero_title: string;
   hero_subtitle: string;
+  /** Older setting; read only when catalogue_prices was never saved. */
   catalogue_price_display?: PriceDisplayMode;
+  /** Prices in the PDF and on the shared catalogue link. Empty: photos and descriptions only. */
+  catalogue_prices?: CataloguePriceKind[];
+  /** Prices on the Windows app's online catalogue. */
+  online_prices?: CataloguePriceKind[];
   enquiry_channel?: EnquiryChannel;
   show_sizes?: boolean;
   show_brand?: boolean;

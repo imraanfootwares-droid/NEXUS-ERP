@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { canAccess } from "@/lib/auth/access";
+import { getServerSessionContext } from "@/lib/auth/session";
+import { cataloguePriceKinds, loadProductPrices, parsePriceParam, pickPrices } from "@/lib/catalog/prices";
 import { query, withTenantTx } from "@/lib/db";
 import { isConfigured, isDesktopMode } from "@/lib/env";
 import { mapInBatches } from "@/lib/async";
 import { fetchImageForPdf } from "@/lib/pdf/image-helper";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
-import type { BrandConfig, PriceDisplayMode, StorefrontConfig } from "@/types/database";
+import type { BrandConfig, StorefrontConfig } from "@/types/database";
 
 export const runtime = "nodejs";
 
@@ -40,9 +43,13 @@ export async function GET(
 
   const cfg = tenant.storefront_config;
   const onlyNew = request.nextUrl.searchParams.get("new_only") === "1";
-  const rawPrice = request.nextUrl.searchParams.get("price") || cfg?.catalogue_price_display || "retail";
-  const priceMode: PriceDisplayMode =
-    rawPrice === "wholesale" || rawPrice === "hide" ? rawPrice : "retail";
+  // Buyers get the prices the shop saved. Only the signed-in shop may ask for others.
+  const asked = parsePriceParam(request.nextUrl.searchParams.get("prices"));
+  const session = asked ? await getServerSessionContext() : null;
+  const ownChoice = Boolean(
+    asked && session?.tenant?.id === tenant.id && canAccess(session, "catalogue.export").allowed
+  );
+  const priceKinds = ownChoice ? asked! : cataloguePriceKinds(cfg);
   const title = request.nextUrl.searchParams.get("title") || cfg?.hero_title || `${tenant.name} - Product Catalogue`;
   const download = request.nextUrl.searchParams.get("download") === "1";
 
@@ -55,16 +62,16 @@ export async function GET(
     description: string | null;
     is_new_arrival: boolean;
     primary_image_key: string | null;
-    display_price: string | null;
   }>(
-    "SELECT product_id, model_code, name, category, brand, description, is_new_arrival, primary_image_key, display_price FROM public.public_catalogue_products($1, $2, $3)",
-    [tenant.id, onlyNew, priceMode]
+    "SELECT product_id, model_code, name, category, brand, description, is_new_arrival, primary_image_key FROM public.public_catalogue_products($1, $2, 'hide')",
+    [tenant.id, onlyNew]
   );
 
   // Load tenant logo, carton info, and available sizes per product
   const extra = await withTenantTx(
     { tenantId: tenant.id, isPlatformAdmin: false },
     async (client) => {
+      const prices = await loadProductPrices(client, tenant.id);
       const [brandRes, metaRes] = await Promise.all([
         client.query<{ brand_config: BrandConfig | null }>(
           "SELECT brand_config FROM public.tenants WHERE id = $1",
@@ -101,6 +108,7 @@ export async function GET(
       return {
         brandConfig: brandRes.rows[0]?.brand_config ?? null,
         metaMap,
+        prices,
       };
     }
   );
@@ -144,7 +152,7 @@ export async function GET(
     subtitle: (cfg?.hero_subtitle || "").replace(/\u2014/g, "-"),
     whatsapp: cfg?.whatsapp_number || "",
     catalogueUrl,
-    priceLabel: priceMode === "wholesale" ? "Wholesale" : priceMode === "hide" ? "Hide" : "Retail",
+    priceKinds,
     items: listed.map((r, idx) => {
       const meta = extra.metaMap.get(r.product_id);
       const sizesList = showSizes && meta?.sizes?.length ? meta.sizes.slice(0, 8).join(", ") : undefined;
@@ -157,7 +165,7 @@ export async function GET(
         isNewArrival: r.is_new_arrival,
         pcsPerCarton: showCartonInfo ? meta?.pcsPerCarton ?? null : null,
         imageUrl: productImages[idx] ?? null,
-        price: priceMode === "hide" || r.display_price == null ? null : Number(r.display_price),
+        prices: pickPrices(extra.prices.get(r.product_id), priceKinds),
         sizes: sizesList,
       };
     }),
@@ -167,8 +175,9 @@ export async function GET(
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${tenant.slug}-catalogue.pdf"`,
-      // On this PC a changed price or photo must show in the very next download.
-      "Cache-Control": isDesktopMode() ? "no-store" : "public, s-maxage=300, max-age=300, stale-while-revalidate=600",
+      // On this PC a changed price or photo must show in the very next download. On the web a
+      // price the shop stops showing must disappear quickly too.
+      "Cache-Control": isDesktopMode() || ownChoice ? "private, no-store" : "public, s-maxage=60, max-age=60",
     },
   });
 }

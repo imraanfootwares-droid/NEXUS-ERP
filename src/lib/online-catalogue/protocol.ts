@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CATALOGUE_PRICE_KINDS } from "@/lib/catalog/prices";
 
 /**
  * The Windows app's online catalogue. The limits keep the website's cost small:
@@ -7,6 +8,7 @@ import { z } from "zod";
 export const ONLINE_CATALOGUE_DEFAULT_LIMIT = 50;
 export const ONLINE_CATALOGUE_MAX_LIMIT = 500;
 export const ONLINE_PHOTO_MAX_BYTES = 150 * 1024;
+export const ONLINE_DESCRIPTION_MAX = 300;
 /** A business can publish again only after this long. */
 export const ONLINE_PUBLISH_GAP_SECONDS = 60;
 
@@ -20,7 +22,14 @@ const item = z.object({
   name: z.string().trim().min(1).max(160),
   modelCode: z.string().trim().max(80),
   category: z.string().trim().max(80).nullable(),
+  /** The price an enquiry quotes. */
   price: z.number().min(0).max(1_000_000_000).nullable(),
+  /** The prices the shop chose to show. Apps before 1.8.0 send only `price`. */
+  prices: z
+    .array(z.object({ kind: z.enum(CATALOGUE_PRICE_KINDS), amount: z.number().min(0).max(1_000_000_000) }))
+    .max(CATALOGUE_PRICE_KINDS.length)
+    .optional(),
+  description: z.string().max(ONLINE_DESCRIPTION_MAX).nullable().optional(),
   isNew: z.boolean(),
   photo: photo.nullable(),
 });

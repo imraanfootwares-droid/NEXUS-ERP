@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { assertAccess } from "@/lib/auth/access";
+import { cataloguePriceKinds, loadProductPrices, parsePriceParam, pickPrices } from "@/lib/catalog/prices";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { loadInvoiceForPdf, renderInvoicePdf } from "@/lib/billing/invoice-pdf";
 import { loadPurchaseForPdf, renderPurchasePdf } from "@/lib/billing/purchase-pdf";
@@ -144,13 +145,12 @@ export async function GET(
       return NextResponse.json({ error: err instanceof Error ? err.message : "Forbidden" }, { status: 403 });
     }
     const onlyNew = request.nextUrl.searchParams.get("new_only") === "1";
-    const priceMode = (request.nextUrl.searchParams.get("price") || ctx.tenant.storefront_config?.catalogue_price_display || "retail") as
-      | "retail"
-      | "wholesale"
-      | "hide";
+    const priceKinds =
+      parsePriceParam(request.nextUrl.searchParams.get("prices")) ??
+      cataloguePriceKinds(ctx.tenant.storefront_config);
     const title = request.nextUrl.searchParams.get("title") || "New Arrivals Catalogue";
 
-    const rows = await withTenantTx(
+    const { rows, prices } = await withTenantTx(
       { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
       async (client) => {
         const res = await client.query<{
@@ -163,14 +163,10 @@ export async function GET(
           is_new_arrival: boolean;
           custom_fields: Record<string, unknown> | null;
           primary_image_key: string | null;
-          selling_price: string | null;
-          wholesale_price: string | null;
           sizes: string[];
         }>(
           `SELECT p.id, p.name, p.model_code, p.category, p.brand, p.description,
                   p.is_new_arrival, p.custom_fields, p.primary_image_key,
-                  MIN(pv.selling_price)::text AS selling_price,
-                  MIN(pv.wholesale_price)::text AS wholesale_price,
                   COALESCE(
                     ARRAY_AGG(DISTINCT NULLIF(TRIM(pv.attributes->>'size'), ''))
                       FILTER (WHERE NULLIF(TRIM(pv.attributes->>'size'), '') IS NOT NULL),
@@ -185,7 +181,7 @@ export async function GET(
            LIMIT ${isDesktopMode() ? 100000 : 150}`,
           [ctx.tenant!.id]
         );
-        return res.rows;
+        return { rows: res.rows, prices: await loadProductPrices(client, ctx.tenant!.id) };
       }
     );
 
@@ -216,7 +212,7 @@ export async function GET(
           ? `https://${ctx.tenant.custom_domain}`
           : undefined
         : `${request.nextUrl.origin}/s/${ctx.tenant.slug}`,
-      priceLabel: priceMode === "wholesale" ? "Wholesale" : priceMode === "hide" ? "Hide" : "Retail",
+      priceKinds,
       items: rows.map((r, idx) => {
         const rawCarton = Number(r.custom_fields?.pcs_per_carton ?? 0);
         return {
@@ -229,10 +225,7 @@ export async function GET(
           pcsPerCarton: (cfg?.show_carton_info ?? true) && Number.isFinite(rawCarton) && rawCarton > 0 ? rawCarton : null,
           sizes: (cfg?.show_sizes ?? true) && r.sizes?.length ? r.sizes.slice(0, 8).join(", ") : undefined,
           imageUrl: productImages[idx] ?? null,
-          price:
-            priceMode === "hide"
-              ? null
-              : Number(priceMode === "wholesale" ? r.wholesale_price : r.selling_price) || 0,
+          prices: pickPrices(prices.get(r.id), priceKinds),
         };
       }),
     });

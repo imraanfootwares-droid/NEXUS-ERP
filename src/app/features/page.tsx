@@ -388,6 +388,9 @@ export default function FeaturesAndPlansPage() {
                   <p className="mt-1 text-[11.5px] font-medium text-[#5F6B7E]">
                     Up to {meta.maxUsers} staff · {meta.maxBranches} {meta.maxBranches === 1 ? "branch" : "branches"}
                   </p>
+                  <p className="mt-0.5 text-[11.5px] font-medium text-[#34425B]">
+                    {meta.maxBillsPerYear.toLocaleString("en-IN")} bills a year on the web app
+                  </p>
                   <p className="mt-2.5 text-xs leading-relaxed text-[#5F6B7E]">{meta.summary}</p>
 
                   <div className="my-4 h-px bg-[#E8EEF7]" />
@@ -557,6 +560,40 @@ export default function FeaturesAndPlansPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#2475FF]/[0.08]">
+                <tr className="bg-[#F4F7FD]">
+                  <td colSpan={5} className="px-5 py-2.5 text-[13px] font-semibold text-[#0B0F19]">
+                    Billing Capacity
+                  </td>
+                </tr>
+                {[
+                  {
+                    label: "Bills per financial year (web app)",
+                    note: "GST and Normal bills, April to March. Super Admin can raise it for one shop.",
+                    value: (t: (typeof TIERS)[number]) => TIER_META[t].maxBillsPerYear.toLocaleString("en-IN"),
+                  },
+                  {
+                    label: "Bills in the Windows app",
+                    note: "Bills are stored on your own PC.",
+                    value: () => "No limit",
+                  },
+                ].map((row) => (
+                  <tr key={row.label} className="transition-colors hover:bg-[#F1F6FF]">
+                    <td className="px-5 py-3.5">
+                      <span className="text-[13px] font-medium text-[#1E2432]">{row.label}</span>
+                      <p className="mt-0.5 text-[11.5px] text-[#5F6B7E]">{row.note}</p>
+                    </td>
+                    {TIERS.map((t) => (
+                      <td
+                        key={t}
+                        className={`px-3 py-3.5 text-center text-[13px] font-semibold text-[#1E2432] ${
+                          t === "tier_3" ? "bg-[#2475FF]/[0.04]" : ""
+                        }`}
+                      >
+                        {row.value(t)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
                 {categories.map((cat) => {
                   const catKeys = FEATURE_KEYS.filter((k) => FEATURE_META[k].category === cat);
                   return (

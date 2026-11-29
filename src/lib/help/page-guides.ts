@@ -161,7 +161,7 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
         "Press Website Settings, enter your shop's WhatsApp number, choose how prices show, and press Save Settings.",
         "Turn on Show on Website for each product you want listed, and upload clear photos.",
         "Press Copy Website Link and share it on WhatsApp, or Open Live Website to check how buyers see it.",
-        "Windows app (Online Catalogue): switch on Show Online for your products, enter the WhatsApp number, press Publish Online, then Copy Link. Publish again after any change.",
+        "Windows app (Online Catalogue): switch on Show Online for your products, enter the WhatsApp number, pick the prices to show (or No prices), press Publish Online, then Copy Link. Publish again after any change.",
       ],
       tip: "Don't want prices to be public? In Website Settings, set Show Prices on Website to Hide Prices (Enquiry Only).",
     },
@@ -172,11 +172,11 @@ export const PAGE_GUIDES: Array<{ match: (pathname: string) => boolean; guide: P
       title: "PDF Catalogue",
       whatItIs: "Make a photo price list of your products as a PDF, to share on WhatsApp or print.",
       steps: [
-        "Check the title, which prices to show and your WhatsApp number, then press Save.",
+        "Check the title and your WhatsApp number, tick the prices to show (MRP, Retail, Wholesale, Cost, or No prices for photos and descriptions only), then press Save.",
         "Add a photo to each product in the list.",
         "Press Download PDF. In the web app you can also press Copy Catalogue Link and send it to buyers.",
       ],
-      tip: "Mark products as New Arrival to make a catalogue of only the new items.",
+      tip: "Everyone who gets the catalogue sees the prices you tick. Tick Cost only for a list you mean to share it in.",
     },
   },
   {

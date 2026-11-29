@@ -203,7 +203,7 @@ describe("Nexus ERP — Full Application Suite", () => {
       const res = await getPublicLanding();
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        plans: Array<{ key: string; name: string }>;
+        plans: Array<{ key: string; name: string; maxBillsPerYear: number }>;
         features: Array<{
           key: string;
           minTier: string;
@@ -216,6 +216,7 @@ describe("Nexus ERP — Full Application Suite", () => {
 
       expect(body.plans).toHaveLength(Object.keys(TIER_META).length);
       expect(body.features).toHaveLength(25);
+      expect(body.plans.map((p) => p.maxBillsPerYear)).toEqual([1000, 2000, 3000, 4000]);
       expect(JSON.stringify(body)).not.toMatch(/priceInr|₹/i);
 
       const byKey = new Map(body.features.map((f) => [f.key, f]));
@@ -246,6 +247,11 @@ describe("Nexus ERP — Full Application Suite", () => {
       expect(html).toContain("visual_product_builder");
       expect(html).toContain("ai_bill_scanner");
       expect(html).toContain("bill_photo_archive");
+      // Billing capacity: the saved plan list matches the real limits.
+      for (const [key, meta] of Object.entries(TIER_META)) {
+        expect(html).toMatch(new RegExp(`"key":"${key}"[^}]*"maxBillsPerYear":${meta.maxBillsPerYear}}`));
+      }
+      expect(html).toContain("Bills per financial year (web app)");
     });
   });
 

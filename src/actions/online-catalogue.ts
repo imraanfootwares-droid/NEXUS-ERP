@@ -3,11 +3,19 @@
 import { createHash } from "crypto";
 import { revalidatePath } from "next/cache";
 import { assertAccess } from "@/lib/auth/access";
+import {
+  cleanPriceKinds,
+  enquiryPrice,
+  loadProductPrices,
+  pickPrices,
+  type CataloguePriceKind,
+} from "@/lib/catalog/prices";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { isDesktopMode } from "@/lib/env";
 import { CloudRequestError, getCloudBaseUrl, onlineCatalogueCloud } from "@/lib/licensing/cloud-link";
 import {
+  ONLINE_DESCRIPTION_MAX,
   ONLINE_PHOTO_MAX_BYTES,
   type OnlineCatalogueStatus,
   type OnlineItemInput,
@@ -15,7 +23,6 @@ import {
   type OnlinePrepareResponse,
 } from "@/lib/online-catalogue/protocol";
 import { deriveThumbKey, readObject } from "@/lib/storage/s3-client";
-import type { PriceDisplayMode } from "@/types/database";
 
 /** The Windows app's side of the online catalogue: reads this PC and sends a copy to the website. */
 
@@ -86,49 +93,54 @@ async function smallPhoto(key: string | null): Promise<{ photo: OnlinePhoto; byt
 export async function publishOnlineCatalogueAction(input: {
   title: string;
   whatsapp: string;
-  priceMode: PriceDisplayMode;
+  /** Empty: photos and descriptions only. */
+  prices: CataloguePriceKind[];
+  showDescription: boolean;
 }) {
   return answer(async () => {
     const ctx = await owner(true);
     const whatsapp = input.whatsapp.replace(/\D/g, "");
     if (whatsapp.length < 8) throw new Error("Enter the WhatsApp number buyers should message.");
     const title = input.title.trim().slice(0, 120) || `${ctx.tenant.name} — Catalogue`;
-    const priceMode: PriceDisplayMode =
-      input.priceMode === "wholesale" || input.priceMode === "hide" ? input.priceMode : "retail";
+    const priceKinds = cleanPriceKinds(input.prices);
+    const showDescription = input.showDescription !== false;
 
     const status = await onlineCatalogueCloud<OnlineCatalogueStatus>({ action: "status" });
     if (!status.allowed) throw new Error(status.reason ?? "The online catalogue is not available.");
 
-    const rows = await withTenantTx(
+    const { rows, prices } = await withTenantTx(
       { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
       async (client) => {
         // Remembered for next time.
         await client.query(
           "UPDATE public.tenants SET storefront_config = COALESCE(storefront_config, '{}'::jsonb) || $1::jsonb WHERE id = $2",
           [
-            JSON.stringify({ whatsapp_number: whatsapp, catalogue_price_display: priceMode, online_title: title }),
+            JSON.stringify({
+              whatsapp_number: whatsapp,
+              online_prices: priceKinds,
+              show_description: showDescription,
+              online_title: title,
+            }),
             ctx.tenant.id,
           ]
         );
         const res = await client.query<{
+          id: string;
+          description: string | null;
           name: string;
           model_code: string;
           category: string | null;
           is_new_arrival: boolean;
           image_key: string | null;
-          price: number | null;
         }>(
-          `SELECT p.name, p.model_code, p.category, p.is_new_arrival,
-                  COALESCE(p.primary_image_key, p.gallery_keys[1]) AS image_key,
-                  MIN(CASE WHEN $2 = 'wholesale' THEN pv.wholesale_price ELSE pv.selling_price END)::float AS price
+          `SELECT p.id, p.name, p.model_code, p.category, p.description, p.is_new_arrival,
+                  COALESCE(p.primary_image_key, p.gallery_keys[1]) AS image_key
            FROM public.products p
-           LEFT JOIN public.product_variants pv ON pv.product_id = p.id AND pv.is_active = true
            WHERE p.tenant_id = $1 AND p.is_active = true AND p.is_published_web = true
-           GROUP BY p.id
            ORDER BY p.is_new_arrival DESC, p.name, p.model_code`,
-          [ctx.tenant.id, priceMode]
+          [ctx.tenant.id]
         );
-        return res.rows;
+        return { rows: res.rows, prices: await loadProductPrices(client, ctx.tenant.id) };
       }
     );
     if (rows.length === 0) throw new Error("Switch on at least one product to show online.");
@@ -142,11 +154,14 @@ export async function publishOnlineCatalogueAction(input: {
     for (const row of rows) {
       const found = await smallPhoto(row.image_key);
       if (found) photos.set(found.photo.hash, found);
+      const shown = pickPrices(prices.get(row.id), priceKinds);
       items.push({
         name: row.name.slice(0, 160),
         modelCode: (row.model_code ?? "").slice(0, 80),
         category: row.category?.slice(0, 80) ?? null,
-        price: priceMode === "hide" || row.price === null ? null : row.price,
+        price: enquiryPrice(shown)?.amount ?? null,
+        prices: shown,
+        description: showDescription ? row.description?.trim().slice(0, ONLINE_DESCRIPTION_MAX) || null : null,
         isNew: row.is_new_arrival,
         photo: found?.photo ?? null,
       });
