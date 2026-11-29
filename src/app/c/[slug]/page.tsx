@@ -7,6 +7,12 @@ import { getPublicAssetUrl } from "@/lib/storage/s3-client";
 // Buyers see a saved copy for five minutes, so visits barely touch the database.
 export const revalidate = 300;
 
+// Without this a page with a [slug] is built afresh on every visit. Publishing
+// and removing clear the saved copy at once.
+export async function generateStaticParams() {
+  return [];
+}
+
 /** The online catalogue a Windows app business published from its PC. */
 export default async function OnlineCataloguePage({ params }: { params: Promise<{ slug: string }> }) {
   if (!isConfigured.db) notFound();

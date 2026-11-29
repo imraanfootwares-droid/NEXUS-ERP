@@ -19,6 +19,8 @@ import type { PriceDisplayMode, TenantRow } from "@/types/database";
 
 type Product = Awaited<ReturnType<typeof loadShowcaseProducts>>[number];
 
+const online = (count: number) => (count === 1 ? "1 product is online" : `${count} products are online`);
+
 /** Windows app: choose products and publish a small catalogue on the website. */
 export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; products: Product[] }) {
   const router = useRouter();
@@ -66,9 +68,8 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
         setBusy(null);
         return;
       }
-      toast.success(
-        `${res.count} products are online.${res.withoutPhoto ? ` ${res.withoutPhoto} have no photo.` : ""}`
-      );
+      const missing = res.withoutPhoto === 1 ? "1 has no photo." : `${res.withoutPhoto} have no photo.`;
+      toast.success(`${online(res.count)}.${res.withoutPhoto ? ` ${missing}` : ""}`);
       check();
     } catch {
       toast.error("Publishing did not finish. Check the internet and try again.");
@@ -173,7 +174,7 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
               {status?.published ? (
                 <>
                   <p className="text-[13px] font-semibold text-[#171717]">
-                    {status.allowed ? `${status.published.count} products are online` : "Your catalogue is hidden"}
+                    {status.allowed ? online(status.published.count) : "Your catalogue is hidden"}
                   </p>
                   <p suppressHydrationWarning>
                     Last published {new Date(status.published.publishedAt).toLocaleString("en-IN")}

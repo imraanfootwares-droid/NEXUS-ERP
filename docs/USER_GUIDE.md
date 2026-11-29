@@ -674,7 +674,9 @@ Online Catalogue → switch on Show Online → WhatsApp number → Publish Onlin
 
 What goes online: product name, model code, category, price (unless hidden) and one small photo. Bills, stock, customers and cost prices never leave the PC. Buyers enquire on WhatsApp; there is no online inbox.
 
-The page is hidden if the account is blocked, the renewal is overdue past the 2 days' grace, the plan no longer includes it, or the limit is 0. A lower limit shows fewer products. Changes made by the Super Admin or a new publish can take up to 5 minutes to show to visitors.
+The page is hidden if the account is blocked, the renewal is overdue past the 2 days' grace, the plan no longer includes it, or the limit is 0. A lower limit shows fewer products. Publishing and removing show to visitors at once. Changes made by the Super Admin can take about 5 minutes, and the first visitor after that may still see the old page.
+
+After the Super Admin switches the feature on, the shop PC picks it up within 30 minutes, or at once with **Check again** (**Profile & Settings → Backups → License / Code**).
 
 ### PDF Catalogue (T3, T4)
 

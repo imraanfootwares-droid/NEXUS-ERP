@@ -15,6 +15,19 @@ export default async function StorefrontManagePage() {
   if (!ctx || !ctx.tenant) return null;
 
   if (!ctx.enabledFeatures.public_website_cms || !canAccess(ctx, "website.manage").allowed) {
+    // The Windows app knows this feature as its online catalogue.
+    if (isDesktopMode()) {
+      return (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
+          <h1 className="text-base font-semibold text-slate-900">Online Catalogue is not available</h1>
+          <p className="mt-1">
+            {ctx.enabledFeatures.public_website_cms
+              ? "Only people with website permission can publish it. Ask the shop owner."
+              : "It comes with Tier 4. Ask your administrator to upgrade or switch it on, then press Check again on the License / Code screen."}
+          </p>
+        </div>
+      );
+    }
     return <TierLockOverlay featureKey="public_website_cms" />;
   }
 
