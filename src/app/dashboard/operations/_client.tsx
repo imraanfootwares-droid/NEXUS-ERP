@@ -232,8 +232,8 @@ export function OperationsHubClient({
               {branches.length < 2 && (
                 <Alert variant="info">
                   You currently have only 1 branch. Add a second branch in{" "}
-                  <Link href="/dashboard/settings?tab=branches" className="font-semibold underline">
-                    Settings → Branches
+                  <Link href="/dashboard/organisation?tab=branches" className="font-semibold underline">
+                    Shops &amp; Team
                   </Link>{" "}
                   to transfer stock between branches.
                 </Alert>
