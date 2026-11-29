@@ -11,6 +11,7 @@ import {
   type TenantStudioStats,
 } from "@/app/platform/_tenant-studio-client";
 import type { Person } from "@/components/platform/people-access";
+import { loadBillUsage } from "@/lib/billing/bill-usage";
 
 export const dynamic = "force-dynamic";
 
@@ -110,9 +111,10 @@ export default async function PlatformTenantDetailPage({
         revenue30d: Number(s?.revenue_30d ?? 0),
         lastInvoiceAt: s?.last_invoice_at ?? null,
       };
+      const billUsage = await loadBillUsage(client, id);
       const permissions = await loadPermissionData(client, id);
       const terms = await findAcceptance(client, id);
-      return { tenant: normalizedTenant, users: uRes.rows, stats, payments: payRes.rows, permissions, terms };
+      return { tenant: normalizedTenant, users: uRes.rows, stats, payments: payRes.rows, permissions, terms, billUsage };
   });
 
   if (!data) notFound();
@@ -124,6 +126,7 @@ export default async function PlatformTenantDetailPage({
       stats={data.stats}
       payments={data.payments}
       permissions={data.permissions}
+      billUsage={data.billUsage}
       termsAcceptedAt={isLegalReady() ? (data.terms?.acceptedAt ?? null) : undefined}
       signingReady={readSigningPrivateKey() !== null}
     />

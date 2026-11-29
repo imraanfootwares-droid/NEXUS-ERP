@@ -49,6 +49,7 @@ import { calculateInvoiceGst } from "@/lib/gst/calculator";
 import { BUYER_DETAILS_FROM } from "@/lib/gst/summary";
 import { getIndianFyCode } from "@/lib/catalog/verticals";
 import { canReachServer, isLocalDesktopApp } from "@/lib/offline/connectivity";
+import type { BillLimitNotice } from "@/lib/billing/bill-limit";
 import {
   allocateNextOfflineInvoiceNumber,
   enqueueOutbox,
@@ -133,6 +134,7 @@ export function PosTerminal({
   discountsEnabled,
   canEditDraft,
   draftToEdit,
+  billNotice = null,
 }: {
   tenant: TenantRow;
   userId: string;
@@ -151,6 +153,8 @@ export function PosTerminal({
   crmEnabled: boolean;
   discountsEnabled: boolean;
   canEditDraft: boolean;
+  /** Web app: set when the year's bill limit is close or reached. */
+  billNotice?: BillLimitNotice | null;
   draftToEdit?: {
     id: string;
     invoice_number?: string | null;
@@ -682,6 +686,8 @@ export function PosTerminal({
       ? "Add at least one item."
       : activeBranch?.is_read_only
       ? "This branch is read-only."
+      : billNotice?.full && !isEditingFinalized
+      ? billNotice.text
       : overStockLine
       ? "Reduce items that are over available stock."
       : digitalOverpaid
@@ -1508,6 +1514,14 @@ export function PosTerminal({
           <span key={gstCalc.grand_total} className="pos-total-value">{money(gstCalc.grand_total)}</span>
         </button>
       </div>
+      {billNotice && !isEditingFinalized && !(billNotice.full && cart.length > 0) ? (
+        <p
+          role="status"
+          className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${billNotice.full ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}`}
+        >
+          {billNotice.text}
+        </p>
+      ) : null}
       {finalizeBlock && cart.length > 0 ? <p className="px-1 text-[11px] font-medium text-rose-600">{finalizeBlock}</p> : null}
       <div className="flex gap-2">
         {canEditDraft && !isEditingFinalized && (

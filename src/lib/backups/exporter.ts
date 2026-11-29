@@ -261,11 +261,23 @@ export async function runHousekeeping(): Promise<{
   let purgedTrash = 0;
 
   await withPlatformTx(async (client) => {
-    const stale = await client.query<{ id: string; bucket: "public" | "private"; key: string }>(
-      "SELECT id, bucket, key FROM public.pending_uploads WHERE created_at < now() - interval '24 hours' LIMIT 100"
+    // Uploading the same picture again lists its file here again, even though a
+    // product, purchase bill or logo already shows it. Those files are kept.
+    const stale = await client.query<{ id: string; bucket: "public" | "private"; key: string; in_use: boolean }>(
+      `SELECT u.id, u.bucket, u.key,
+         EXISTS (SELECT 1 FROM public.products p WHERE p.tenant_id = u.tenant_id
+                 AND (p.primary_image_key = f.full_key OR f.full_key = ANY(p.gallery_keys)))
+         OR EXISTS (SELECT 1 FROM public.purchase_orders po WHERE po.tenant_id = u.tenant_id AND strpos(po.notes, u.key) > 0)
+         OR EXISTS (SELECT 1 FROM public.trash_items tr WHERE tr.tenant_id = u.tenant_id AND strpos(tr.snapshot::text, u.key) > 0)
+         OR EXISTS (SELECT 1 FROM public.tenants t WHERE t.id = u.tenant_id AND t.brand_config->>'logo_key' = u.key)
+         OR EXISTS (SELECT 1 FROM public.online_catalogues o WHERE o.tenant_id = u.tenant_id AND strpos(o.items::text, u.key) > 0)
+         AS in_use
+       FROM public.pending_uploads u
+       CROSS JOIN LATERAL (SELECT regexp_replace(u.key, '_thumb\\.webp$', '.webp') AS full_key) f
+       WHERE u.created_at < now() - interval '24 hours' LIMIT 100`
     );
     for (const row of stale.rows) {
-      await deleteObject(row.bucket, row.key).catch(() => undefined);
+      if (!row.in_use) await deleteObject(row.bucket, row.key).catch(() => undefined);
       await client.query("DELETE FROM public.pending_uploads WHERE id = $1", [row.id]);
       sweptUploads++;
     }

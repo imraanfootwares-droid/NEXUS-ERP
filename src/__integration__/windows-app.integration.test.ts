@@ -1716,4 +1716,150 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       });
     }, 120_000);
   });
+
+  describe("the daily clean-up", () => {
+    it("removes abandoned uploads but never a photo something still shows", async () => {
+      const { localUploadBuffer, localHeadObject } = await import("@/lib/storage/local-storage");
+      const base = `public/${state.tenant}`;
+      const product = (await one("SELECT id FROM products WHERE tenant_id = $1 LIMIT 1", [state.tenant])).id;
+      const supplierBill = (await one("SELECT notes FROM purchase_orders WHERE tenant_id = $1 AND notes LIKE '%[bill_img:%' LIMIT 1", [state.tenant])).notes;
+      const kept = [
+        `${base}/products/in-use.webp`,
+        `${base}/products/in-use_thumb.webp`,
+        /\[bill_img:([^\]]+)\]/.exec(supplierBill)![1],
+      ];
+      const abandoned = `${base}/products/abandoned.webp`;
+      await db.query("UPDATE products SET primary_image_key = $2, gallery_keys = ARRAY[$2] WHERE id = $1", [product, kept[0]]);
+      for (const key of [...kept, abandoned]) {
+        localUploadBuffer("public", key, Buffer.from("x"));
+        await db.query(
+          `INSERT INTO pending_uploads (tenant_id, bucket, key, expected_bytes, created_at)
+           VALUES ($1, 'public', $2, 1, now() - interval '2 days')
+           ON CONFLICT (key) DO UPDATE SET created_at = EXCLUDED.created_at`,
+          [state.tenant, key]
+        );
+      }
+      const { runHousekeeping } = await import("@/lib/backups/exporter");
+      await runHousekeeping();
+      for (const key of kept) expect(localHeadObject("public", key).exists, key).toBe(true);
+      expect(localHeadObject("public", abandoned).exists).toBe(false);
+      expect(await num("SELECT COUNT(*) FROM pending_uploads WHERE created_at < now() - interval '1 day'")).toBe(0);
+    });
+  });
+
+  describe("the web app's yearly bill limit", () => {
+    const shopSet = (sql: string, ...values: unknown[]) => db.query(`UPDATE tenants SET ${sql} WHERE id = $1`, [state.tenant, ...values]);
+    const used = () => num("SELECT public.bills_used_this_year(id) FROM tenants, LATERAL (SELECT set_config('app.is_platform_admin', 'true', true)) a WHERE id = $1", [state.tenant]);
+    const limitNow = async () =>
+      (await one("SELECT set_config('app.is_platform_admin', 'true', false), public.bill_limit($1) AS n", [state.tenant])).n as number | null;
+    const refused = { ok: false, error: expect.stringContaining("Bill limit reached") };
+
+    it("has no limit in the Windows app, and the plan's number on the web", async () => {
+      await applyLicence();
+      const { TIER_META } = await import("@/lib/constants/saas");
+      await shopSet("app_channel = 'desktop', max_bills_per_year = 0");
+      expect(await limitNow(), "Windows shops are never limited").toBeNull();
+      await shopSet("app_channel = 'web', max_bills_per_year = NULL");
+      try {
+        for (const [tier, meta] of Object.entries(TIER_META)) {
+          await shopSet("tier = $2", tier);
+          expect(await limitNow(), tier).toBe(meta.maxBillsPerYear);
+        }
+      } finally {
+        await shopSet("tier = 'tier_4', app_channel = 'desktop'");
+      }
+    });
+
+    it("stops new bills at the limit while returns, exchanges, edits and offline bills keep working", async () => {
+      await applyLicence();
+      const inv = await import("@/actions/inventory");
+      const billing = await import("@/actions/billing");
+      const made = await inv.createProductWithVariantsAction({
+        modelCode: "CAP-1", name: "Cap Shoe", category: "Sandals", uom: "PAIR", hsnCode: "6403", gstRate: 5, customFields: {},
+        costPrice: 100, mrp: 600, sellingPrice: 500, wholesalePrice: 400, lowStockThreshold: 1,
+        combinations: [{ size: "6" }, { size: "7" }], openingStock: { branchId: state.branch, quantity: 40 },
+      });
+      const [v, other] = await all(
+        "SELECT v.id, v.sku, v.selling_price, p.name FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.id = $1 ORDER BY v.sku",
+        [(made as any).productId]
+      );
+      const one_ = (extra: Record<string, unknown> = {}) => bill([{ v, qty: 1 }], extra);
+      await shopSet("app_channel = 'web', max_bills_per_year = NULL");
+      try {
+        const start = await used();
+        await shopSet("max_bills_per_year = $2", start + 3);
+        const draft = await billing.saveBillAction(await one_({ is_draft: true }));
+        expect(draft, "holding a bill does not use one").toMatchObject({ ok: true });
+        expect(await used()).toBe(start);
+
+        const gst = await billing.saveBillAction(await one_());
+        const normal = await billing.saveBillAction(await one_({ invoice_type: "estimate_bill_of_supply" }));
+        const third = await billing.saveBillAction(await one_());
+        for (const res of [gst, normal, third]) expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
+        expect(await used()).toBe(start + 3);
+
+        const stockBefore = await stock(v.id);
+        expect(await billing.saveBillAction(await one_())).toMatchObject(refused);
+        expect(await billing.saveBillAction(await one_({ invoice_type: "estimate_bill_of_supply" }))).toMatchObject(refused);
+        expect(await billing.saveBillAction(await one_({ draft_id: (draft as any).id })), "finishing a held bill").toMatchObject(refused);
+        expect(
+          await billing.saveBillAction(await one_({ offline: { device_id: crypto.randomUUID(), device_seq: 99 } })),
+          "a browser cannot pretend the bill was made offline"
+        ).toMatchObject(refused);
+        expect(await used(), "a refused bill uses nothing").toBe(start + 3);
+        expect(await stock(v.id)).toBe(stockBefore);
+        expect((await one("SELECT status FROM invoices WHERE id = $1", [(draft as any).id])).status).toBe("draft");
+
+        // Editing is not a new bill, and cancelling or deleting does not make room.
+        expect(await billing.saveBillAction(await bill([{ v, qty: 2 }]), (third as any).id)).toMatchObject({ ok: true });
+        expect(await billing.cancelBillAction((normal as any).id, "wrong")).toMatchObject({ ok: true });
+        expect(await billing.deleteBillAction((third as any).id)).toMatchObject({ ok: true });
+        expect(await billing.saveBillAction(await one_())).toMatchObject(refused);
+
+        // A return, and an exchange with its replacement bill, still go through.
+        const item = await one("SELECT * FROM invoice_items WHERE invoice_id = $1", [(gst as any).id]);
+        const exchange = await billing.processReturnOrExchangeAction({
+          idempotency_key: crypto.randomUUID(), parent_invoice_id: (gst as any).id,
+          taxable_amount: Number(item.taxable_value), cgst_amount: Number(item.cgst), sgst_amount: Number(item.sgst), igst_amount: 0,
+          grand_total: 500, refund_paid: 0,
+          return_items: [{ variant_id: item.variant_id, product_name: item.product_name, sku: item.sku, hsn_code: item.hsn_code, qty: 1,
+            unit_price: 500, taxable_value: Number(item.taxable_value), gst_rate: 5, cgst: Number(item.cgst), sgst: Number(item.sgst), igst: 0, line_total: 500 }],
+          exchange_replacement: { variant_id: other.id, qty: 1, payment_mode: "cash" },
+        });
+        expect(exchange.exchangeInvoiceId).toBeTruthy();
+        expect(await used(), "the replacement bill is counted").toBe(start + 4);
+        expect(await billing.saveBillAction(await one_()), "the exchange did not open the door").toMatchObject(refused);
+
+        // A bill already given to a customer while offline is accepted and counted.
+        const sync = await import("@/app/api/sync/route");
+        const device = await (await call(sync.POST, request("/api/sync", { method: "POST", body: { action: "register_device", branch_id: state.branch, label: "Cap" } }))).json();
+        const offline = await one_();
+        const sent = await call(sync.POST, request("/api/sync", { method: "POST", body: { entries: [{
+          idempotency_key: offline.idempotency_key, op: "create_invoice", user_id: state.owner, branch_id: state.branch,
+          device_id: device.device_id, device_seq: device.next_seq, created_at: new Date().toISOString(), payload: offline }] } }));
+        expect((await sent.json()).results).toMatchObject([{ ok: true }]);
+        expect(await used()).toBe(start + 5);
+
+        const { loadBillUsage } = await import("@/lib/billing/bill-usage");
+        const { billLimitNotice } = await import("@/lib/billing/bill-limit");
+        const { withTenantTx } = await import("@/lib/db");
+        process.env.DEPLOYMENT_TARGET = "cloudflare";
+        try {
+          const usage = await withTenantTx({ tenantId: state.tenant, isPlatformAdmin: false }, (c) => loadBillUsage(c, state.tenant));
+          expect(usage).toEqual({ used: start + 5, limit: start + 3 });
+          expect(billLimitNotice(usage)).toMatchObject({ full: true });
+        } finally {
+          process.env.DEPLOYMENT_TARGET = "desktop";
+        }
+
+        // The Super Admin raises the limit and billing carries on.
+        await shopSet("max_bills_per_year = $2", start + 7);
+        expect(await billing.saveBillAction(await one_())).toMatchObject({ ok: true });
+        await shopSet("app_channel = 'desktop', max_bills_per_year = 0");
+        expect(await billing.saveBillAction(await one_()), "never in the Windows app").toMatchObject({ ok: true });
+      } finally {
+        await shopSet("app_channel = 'desktop', max_bills_per_year = NULL");
+      }
+    }, 60_000);
+  });
 });

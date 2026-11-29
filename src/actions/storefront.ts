@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath, revalidateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { assertAccess, canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { isDevPreviewAllowed } from "@/lib/dev/preview";
@@ -8,6 +8,7 @@ import { withTenantTx } from "@/lib/db";
 import { isDesktopMode, isConfigured } from "@/lib/env";
 import { deleteObject, deriveThumbKey, headObject } from "@/lib/storage/s3-client";
 import type { StorefrontConfig } from "@/types/database";
+import { refreshShopPages } from "@/lib/storefront/refresh";
 
 export async function updateStorefrontConfigAction(config: StorefrontConfig) {
   const ctx = await getServerSessionContext();
@@ -23,7 +24,7 @@ export async function updateStorefrontConfigAction(config: StorefrontConfig) {
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
 }
@@ -56,7 +57,7 @@ export async function updateCatalogueSettingsAction(
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/catalogue");
   revalidatePath("/dashboard/storefront");
 }
@@ -84,7 +85,7 @@ export async function toggleProductWebFlagsAction(
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
 }
@@ -196,7 +197,7 @@ export async function confirmProductImageAction(
     ).catch(() => undefined);
   }
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
@@ -297,7 +298,7 @@ export async function removeProductImageAction(productId: string, fullKey: strin
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard/billing/new");
@@ -331,7 +332,7 @@ export async function createQuickCatalogueItemAction(input: {
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
 }

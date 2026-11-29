@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -55,6 +55,8 @@ type StorefrontProductRow = {
 };
 
 /** The Website tab and the PDF Catalogue tab: same products, different controls. */
+const noChange = () => () => {};
+
 export function StorefrontHubClient({
   tenant,
   products,
@@ -88,7 +90,8 @@ export function StorefrontHubClient({
 
   const [catTitle, setCatTitle] = useState(`${tenant.name} — Catalogue`);
   const [newOnly, setNewOnly] = useState(false);
-  const [origin, setOrigin] = useState("");
+  // Empty while the server draws the page; the address of this site in the browser.
+  const origin = useSyncExternalStore(noChange, () => window.location.origin, () => "");
   const [copiedTarget, setCopiedTarget] = useState<"web" | "catalogue" | null>(null);
 
   // Folded panels (collapsed by default so the page stays clean and focused)
@@ -103,10 +106,6 @@ export function StorefrontHubClient({
   const [qName, setQName] = useState("");
   const [qRetail, setQRetail] = useState("");
   const [qWhole, setQWhole] = useState("");
-
-  useEffect(() => {
-    setOrigin(window.location.origin);
-  }, []);
 
   const catQuery = new URLSearchParams({
     new_only: newOnly ? "1" : "0",

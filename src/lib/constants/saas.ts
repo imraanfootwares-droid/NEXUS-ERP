@@ -313,7 +313,16 @@ export const PERMISSION_PARENT_MAP: Record<PermissionKey, FeatureKey> = Object.f
 
 export const TIER_META: Record<
   TierKey,
-  { name: string; marketPriceInr: number; priceInr: number; maxUsers: number; maxBranches: number; summary: string }
+  {
+    name: string;
+    marketPriceInr: number;
+    priceInr: number;
+    maxUsers: number;
+    maxBranches: number;
+    /** Web app only: bills from April to March. The Windows app has no limit. */
+    maxBillsPerYear: number;
+    summary: string;
+  }
 > = {
   tier_1: {
     name: "Tier 1 — Simple Billing & GST",
@@ -321,6 +330,7 @@ export const TIER_META: Record<
     priceInr: 50000,
     maxUsers: 5,
     maxBranches: 1,
+    maxBillsPerYear: 1000,
     summary: "Mobile/PC billing, 10 bill designs, GST bills, Dynamic Category Sizes, Visual Block Product Builder, sales charts & 1-click data download.",
   },
   tier_2: {
@@ -329,6 +339,7 @@ export const TIER_META: Record<
     priceInr: 100000,
     maxUsers: 5,
     maxBranches: 1,
+    maxBillsPerYear: 2000,
     summary: "Everything in Tier 1 plus customer CRM & ledger, size/colour stock matrix, Excel import & reorder alerts.",
   },
   tier_3: {
@@ -337,6 +348,7 @@ export const TIER_META: Record<
     priceInr: 150000,
     maxUsers: 10,
     maxBranches: 5,
+    maxBillsPerYear: 3000,
     summary: "Everything in Tier 2 plus AI-Assisted Bill Scanner, Bill Photo Archive, Edit Old Bills & 15-Day Trash Bin, automatic cloud backups, suppliers, transfers, profit analytics & 1-click PDF catalogue.",
   },
   tier_4: {
@@ -345,6 +357,7 @@ export const TIER_META: Record<
     priceInr: 190000,
     maxUsers: 15,
     maxBranches: 10,
+    maxBillsPerYear: 4000,
     summary: "Everything in Tier 3 plus your live online store with photo showcase, bulk WhatsApp inquiry cart & enquiries inbox.",
   },
 };

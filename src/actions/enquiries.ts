@@ -1,10 +1,11 @@
 "use server";
 
-import { revalidatePath, revalidateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { assertAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import type { EnquiryChannel, StorefrontConfig } from "@/types/database";
+import { refreshShopPages } from "@/lib/storefront/refresh";
 
 const VALID_STATUSES = new Set(["new", "contacted", "closed"]);
 const VALID_CHANNELS = new Set<EnquiryChannel>(["inbox", "whatsapp", "both"]);
@@ -68,9 +69,7 @@ export async function updateEnquirySettingsAction(input: {
     }
   );
 
-  revalidateTag(`sf:${ctx.tenant.id}`, "max");
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard/enquiries");
   revalidatePath("/dashboard/storefront");
-  revalidatePath(`/s/${ctx.tenant.slug}`);
-  revalidatePath(`/s/${ctx.tenant.slug}/catalogue`);
 }

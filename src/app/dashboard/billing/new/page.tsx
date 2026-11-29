@@ -8,6 +8,8 @@ import { withTenantTx } from "@/lib/db";
 import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 import type { BillTemplateRow, CustomerRow, HsnCodeRow, RatioPreset, VariantAxisRow } from "@/types/database";
 import { historyLimit } from "@/lib/limits";
+import { billLimitNotice } from "@/lib/billing/bill-limit";
+import { loadBillUsage } from "@/lib/billing/bill-usage";
 
 export const dynamic = "force-dynamic";
 
@@ -167,6 +169,7 @@ export default async function PosNewBillPage({
         thumb_url: v.primary_image_key ? getPublicAssetUrl(deriveThumbKey(v.primary_image_key)) : null,
       }));
       return {
+        billUsage: await loadBillUsage(client, ctx.tenant!.id),
         variants,
         customers: custRes.rows,
         totalCustomerCount: Number(custCountRes.rows[0]?.cnt ?? custRes.rows.length),
@@ -201,6 +204,7 @@ export default async function PosNewBillPage({
       discountsEnabled={discountsEnabled}
       canEditDraft={canAccess(ctx, "billing.edit").allowed}
       draftToEdit={data.draftToEdit}
+      billNotice={billLimitNotice(data.billUsage)}
     />
   );
 }

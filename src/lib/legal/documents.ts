@@ -194,6 +194,7 @@ export function legalDocuments(operator: Operator = OPERATOR): LegalDocument[] {
                 "Business records you enter: products, stock, bills, purchases, expenses, payments, customer and supplier names, contact details, addresses, GSTINs, ledgers, staff accounts, and photos you upload.",
                 "Your own payments to us: amount, date, method, reference number and notes. We do not collect card numbers, bank passwords or UPI PINs.",
                 "Windows app: a code identifying the PC, app version, last check-in, licence status and acceptance of these documents. Bills and stock stay on your PC.",
+                "Windows app online catalogue, only if you publish one: the catalogue title, your WhatsApp number and, for each product you choose, its name, model code, category, price (unless you hide prices) and one small photo. Anyone with the link can see it. We keep this copy until you remove it, and hide it while your account is blocked, closed, overdue or no longer includes the feature.",
                 "Enquiry forms: the contact details and message you send, and a scrambled form of your network address used to stop spam.",
                 "Technical and activity data: actions recorded for security and audit, network address and browser details, and logs kept by our hosting providers.",
               ],
@@ -418,7 +419,7 @@ export function legalDocuments(operator: Operator = OPERATOR): LegalDocument[] {
         {
           heading: "3. Your data and your PC",
           blocks: [
-            "Your business data is stored on your PC. You are responsible for the PC, its security, antivirus protection, power supply and for copying backups to a separate device. Uninstalling the app, disk failure, theft, malware or changing the system clock or files can cause loss or lock the app.",
+            "Your business data is stored on your PC. If you publish an online catalogue, the details you choose are copied to our website and shown to the public. You are responsible for the PC, its security, antivirus protection, power supply and for copying backups to a separate device. Uninstalling the app, disk failure, theft, malware or changing the system clock or files can cause loss or lock the app.",
           ],
         },
         {

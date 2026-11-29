@@ -7,6 +7,8 @@ import {
   type StockValuationReport,
 } from "@/lib/analytics/stock-valuation";
 import { withTenantTx } from "@/lib/db";
+import { billLimitNotice } from "@/lib/billing/bill-limit";
+import { loadBillUsage } from "@/lib/billing/bill-usage";
 import { DashboardAnalyticsClient, type RecentInvoiceRow } from "./_client";
 
 export const dynamic = "force-dynamic";
@@ -96,6 +98,7 @@ export default async function DashboardOverviewPage() {
         : { total_qty: "0", stock_val: "0" };
 
       return {
+        billUsage: billingEnabled ? await loadBillUsage(client, ctx.tenant!.id) : null,
         sales: salesRes.rows[0],
         branchCompare: branchRes.rows,
         trend: buildTrendSeries(trendRes.rows),
@@ -129,6 +132,7 @@ export default async function DashboardOverviewPage() {
       stockValuation={data.stockValuation}
       inTransitCount={data.inTransitCount}
       oversoldCount={data.oversoldCount}
+      billNotice={billLimitNotice(data.billUsage)}
     />
   );
 }

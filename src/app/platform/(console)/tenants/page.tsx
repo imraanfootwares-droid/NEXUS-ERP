@@ -30,6 +30,8 @@ export default async function PlatformCustomersPage({
                 t.amc_renewal_date::text,
                 t.yearly_renewal_price::float AS yearly_renewal_price,
                 t.payment_status,
+                public.bills_used_this_year(t.id) AS bills_used,
+                public.bill_limit(t.id) AS bill_limit,
                 COALESCE((SELECT SUM(rp.amount) FROM public.tenant_renewal_payments rp WHERE rp.tenant_id = t.id), 0)::float AS total_collected
          FROM public.tenants t
          ORDER BY (t.kyc_status = 'pending') DESC, t.created_at DESC`

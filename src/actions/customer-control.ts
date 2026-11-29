@@ -369,3 +369,20 @@ export async function recordCustomerPaymentAction(
     refresh(input.tenantId);
   });
 }
+
+/** Web app: gives one business its own yearly bill limit. Null puts it back on the plan's number. */
+export async function setBillLimitAction(tenantId: string, limit: number | null): Promise<ControlResult> {
+  return run(async () => {
+    const ctx = await requireAdmin();
+    uuid.parse(tenantId);
+    if (limit !== null && (!Number.isInteger(limit) || limit < 0 || limit > 10_000_000)) {
+      throw new Error("Enter a whole number of bills, or leave it empty.");
+    }
+    await withPlatformTx(async (client) => {
+      const res = await client.query("UPDATE public.tenants SET max_bills_per_year = $2 WHERE id = $1", [tenantId, limit]);
+      if (!res.rowCount) throw new Error("Customer not found.");
+    });
+    await audit(tenantId, ctx.user.id, "platform.bill_limit_changed", { limit: limit ?? "plan" });
+    refresh(tenantId);
+  });
+}

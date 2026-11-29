@@ -10,6 +10,7 @@ import { withTenantTx } from "@/lib/db";
 import { deleteObject, getPresignedDownloadUrl, headObject } from "@/lib/storage/s3-client";
 import type { BrandConfig, BusinessBillingProfile, CategoryTemplate, LedgerConfig, RatioPreset, TaxConfig } from "@/types/database";
 import { isDesktopMode } from "@/lib/env";
+import { refreshShopPages } from "@/lib/storefront/refresh";
 
 export async function updateBrandConfigAction(
   brand: BrandConfig,
@@ -61,7 +62,7 @@ export async function updateBrandConfigAction(
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
-  revalidatePath(`/s/${ctx.tenant.slug}`);
+  refreshShopPages(ctx.tenant.slug);
   revalidatePath("/dashboard");
 }
 
@@ -230,7 +231,7 @@ function revalidateProductSchemaPaths(slug: string) {
   revalidatePath("/dashboard/operations");
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
-  revalidatePath(`/s/${slug}`);
+  refreshShopPages(slug);
 }
 
 export async function upsertVariantAxisAction(input: {

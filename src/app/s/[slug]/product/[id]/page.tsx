@@ -10,6 +10,11 @@ import { isWindowsBusinessOnWeb } from "@/lib/storefront/web-only";
 
 export const revalidate = 300;
 
+// Without this a page with a [slug] is built afresh on every visit.
+export async function generateStaticParams() {
+  return [];
+}
+
 export default async function PublicProductDetailPage({
   params,
 }: {

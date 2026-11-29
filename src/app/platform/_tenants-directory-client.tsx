@@ -21,6 +21,7 @@ import {
 } from "@/lib/platform/customer-state";
 import { getRenewalCountdown } from "@/lib/platform/renewal-status";
 import type { KycStatus } from "@/types/database";
+import { BILL_WARNING_AT } from "@/lib/billing/bill-limit";
 
 export interface DirectoryTenantRow {
   id: string;
@@ -45,6 +46,9 @@ export interface DirectoryTenantRow {
   yearly_renewal_price?: number | null;
   payment_status?: "paid" | "unpaid" | "partial";
   total_collected?: number;
+  /** Bills made this financial year, and the web app limit (null for Windows). */
+  bills_used?: number | null;
+  bill_limit?: number | null;
   feature_overrides: Partial<Record<FeatureKey, boolean>> | null;
 }
 
@@ -251,6 +255,35 @@ export function TenantsDirectoryClient({
                               {t.payment_status === "paid" ? "Paid" : t.payment_status === "partial" ? "Part paid" : "Unpaid"}
                             </span>
                           </div>
+                          <Link
+                            href={`/platform/tenants/${t.id}`}
+                            title={channel === "web" ? "Open to raise or lower this limit" : "The Windows app has no bill limit"}
+                            className="min-w-28 leading-tight"
+                          >
+                            <span className="block text-[10.5px] text-[#a3a3a8]">Bills this year</span>
+                            {t.bill_limit === null || t.bill_limit === undefined ? (
+                              <span className="block text-xs font-semibold text-[#171717]">No limit</span>
+                            ) : (
+                              <>
+                                <span
+                                  className={`block font-mono text-xs font-semibold ${
+                                    Number(t.bills_used) >= t.bill_limit
+                                      ? "text-rose-700"
+                                      : Number(t.bills_used) >= t.bill_limit * BILL_WARNING_AT
+                                        ? "text-amber-700"
+                                        : "text-[#171717]"
+                                  }`}
+                                >
+                                  {Number(t.bills_used ?? 0).toLocaleString("en-IN")} / {t.bill_limit.toLocaleString("en-IN")}
+                                </span>
+                                <span className="block text-[10.5px] text-[#77777d]">
+                                  {Number(t.bills_used) >= t.bill_limit
+                                    ? "Limit reached"
+                                    : `${(t.bill_limit - Number(t.bills_used ?? 0)).toLocaleString("en-IN")} left`}
+                                </span>
+                              </>
+                            )}
+                          </Link>
                           <div className="leading-tight">
                             <span className="mb-0.5 block text-[10.5px] text-[#a3a3a8]">Plan · {tierName(t.tier)}</span>
                             <TierToggle

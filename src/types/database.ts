@@ -137,6 +137,8 @@ export interface TenantRow {
   max_branches: number;
   max_storage_mb: number;
   max_product_photos?: number;
+  /** Web app: this business's own yearly bill limit. Empty = the plan's number. */
+  max_bills_per_year?: number | null;
   /** Products a Windows app business may publish in its online catalogue. */
   online_catalogue_limit?: number;
   max_revisions_per_bill?: number;

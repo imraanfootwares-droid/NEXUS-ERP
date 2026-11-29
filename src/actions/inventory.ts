@@ -8,6 +8,7 @@ import { withTenantTx } from "@/lib/db";
 import { pgFriendlyMessage } from "@/lib/db/errors";
 import type { PaymentMode, ProductionStage } from "@/types/database";
 import { historyLimit } from "@/lib/limits";
+import { refreshShopPages } from "@/lib/storefront/refresh";
 
 export async function createCustomerAction(input: {
   name: string;
@@ -206,6 +207,7 @@ export async function updateProductAction(input: {
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
+  refreshShopPages(ctx.tenant.slug);
   return { ok: true as const };
 }
 
@@ -230,7 +232,7 @@ export async function deleteProductAction(productId: string) {
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
-  revalidatePath(`/s/${ctx.tenant.slug}`);
+  refreshShopPages(ctx.tenant.slug);
 }
 
 export async function restoreProductAction(productId: string) {
@@ -254,7 +256,7 @@ export async function restoreProductAction(productId: string) {
   revalidatePath("/dashboard/billing/new");
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
-  revalidatePath(`/s/${ctx.tenant.slug}`);
+  refreshShopPages(ctx.tenant.slug);
 }
 
 export async function updateSupplierAction(input: {
@@ -516,6 +518,7 @@ export async function createProductWithVariantsAction(input: {
   revalidatePath("/dashboard/storefront");
   revalidatePath("/dashboard/catalogue");
   revalidatePath("/dashboard/customers");
+  refreshShopPages(ctx.tenant.slug);
   return { ok: true as const, productId: created.productId, variants: created.variants };
 }
 
@@ -603,6 +606,7 @@ export async function commitImportJobAction(
       }
     );
     revalidatePath("/dashboard/stock");
+    refreshShopPages(ctx.tenant.slug);
     return { ok: true, committed_rows: result.committed_rows };
   } catch (err) {
     const { constraint, detail, message } = err as { constraint?: string; detail?: string; message?: string };

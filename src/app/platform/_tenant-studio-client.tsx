@@ -69,6 +69,7 @@ import {
   Label,
 } from "@/components/ui/primitives";
 import type { TenantRow } from "@/types/database";
+import type { BillUsage } from "@/lib/billing/bill-limit";
 
 export interface TenantStudioStats {
   branchCount: number;
@@ -211,6 +212,7 @@ export function TenantStudioClient({
   stats,
   payments = [],
   signingReady,
+  billUsage = null,
   permissions,
   termsAcceptedAt,
 }: {
@@ -220,6 +222,8 @@ export function TenantStudioClient({
   payments?: TenantPaymentRow[];
   /** False until the web host has the Windows app signing key. */
   signingReady: boolean;
+  /** Web app: bills used and allowed this financial year. */
+  billUsage?: BillUsage | null;
   /** When they agreed to the current terms; undefined while the terms are unpublished. */
   termsAcceptedAt?: string | null;
   permissions: {
@@ -586,11 +590,12 @@ export function TenantStudioClient({
         <CustomerControlPanel
           // Reload the form fields whenever the saved values change. The PC code is left out:
           // creating an activation key saves it, and a reload would wipe the key from view.
-          key={[tenant.tier, tenant.amc_renewal_date, tenant.yearly_renewal_price, tenant.renewal_notes].join("|")}
+          key={[tenant.tier, tenant.amc_renewal_date, tenant.yearly_renewal_price, tenant.renewal_notes, tenant.max_bills_per_year].join("|")}
           tenant={tenant}
           users={users}
           payments={payments}
           signingReady={signingReady}
+          billUsage={billUsage}
           onOpenFeatures={() => setActiveTab("studio")}
         />
       )}

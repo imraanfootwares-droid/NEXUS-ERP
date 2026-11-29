@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowRight, BarChart3, Download, Package, Plus } from "l
 import { formatCompactInr, percentChange, type TrendPoint, type TrendSeries } from "@/lib/analytics/trend";
 import type { StockValuationReport } from "@/lib/analytics/stock-valuation";
 import { Alert } from "@/components/ui/primitives";
+import type { BillLimitNotice } from "@/lib/billing/bill-limit";
 import {
   NeedleChart,
   PixelTrendChart,
@@ -66,6 +67,7 @@ export function DashboardAnalyticsClient({
   stockValuation,
   inTransitCount,
   oversoldCount,
+  billNotice = null,
 }: {
   userName: string;
   todayLabel: string;
@@ -82,6 +84,7 @@ export function DashboardAnalyticsClient({
   stockValuation?: StockValuationReport | null;
   inTransitCount: number;
   oversoldCount: number;
+  billNotice?: BillLimitNotice | null;
 }) {
   const [stockAlertFilter, setStockAlertFilter] = useState<"All" | "Out of Stock" | "Low Stock" | "In Stock">("All");
   const days = trend.Weekly;
@@ -117,6 +120,15 @@ export function DashboardAnalyticsClient({
           )}
         </div>
       </div>
+
+      {billNotice && (
+        <Alert
+          variant={billNotice.full ? "danger" : "warning"}
+          title={billNotice.full ? "Bill limit reached" : "Bill limit is close"}
+        >
+          {billNotice.text}
+        </Alert>
+      )}
 
       {oversoldCount > 0 && (
         <Alert variant="warning" title={`${oversoldCount} offline oversold bill${oversoldCount === 1 ? " needs" : "s need"} review`}>

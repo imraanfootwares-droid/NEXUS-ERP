@@ -22,6 +22,7 @@ import {
   grantExtraDaysAction,
   recordCustomerPaymentAction,
   saveRenewalAction,
+  setBillLimitAction,
   setAppChannelAction,
   setCustomerPlanAction,
   type ControlResult,
@@ -47,6 +48,7 @@ import {
 import { activationKeyMessage } from "@/lib/platform/share-messages";
 import { getRenewalCountdown } from "@/lib/platform/renewal-status";
 import type { TenantRow } from "@/types/database";
+import { BILL_WARNING_AT, type BillUsage } from "@/lib/billing/bill-limit";
 
 export interface ControlPanelPayment {
   id: string;
@@ -89,6 +91,7 @@ export function CustomerControlPanel({
   users,
   payments,
   signingReady,
+  billUsage = null,
   onOpenFeatures,
 }: {
   tenant: TenantRow;
@@ -96,6 +99,8 @@ export function CustomerControlPanel({
   payments: ControlPanelPayment[];
   /** False until the web host has the license signing key. */
   signingReady: boolean;
+  /** Web app: bills used and allowed this financial year. */
+  billUsage?: BillUsage | null;
   onOpenFeatures?: () => void;
 }) {
   const router = useRouter();
@@ -121,6 +126,9 @@ export function CustomerControlPanel({
   const [priceInput, setPriceInput] = useState(savedPrice);
   const [notes, setNotes] = useState(tenant.renewal_notes ?? "");
   const [extraDays, setExtraDays] = useState("7");
+  const savedBillLimit = tenant.max_bills_per_year === null || tenant.max_bills_per_year === undefined ? "" : String(tenant.max_bills_per_year);
+  const [billLimit, setBillLimit] = useState(savedBillLimit);
+  const planBills = TIER_META[tenant.tier].maxBillsPerYear;
 
   const [blockOpen, setBlockOpen] = useState(false);
   const [blockMessage, setBlockMessage] = useState(DEFAULT_BLOCK_MESSAGE);
@@ -352,6 +360,86 @@ export function CustomerControlPanel({
             <PeopleAccessList tenant={tenant} people={users} />
           </TrayCard>
         </div>
+
+        {/* Bill limit (web app only) */}
+        {desktop ? null : (
+          <div className="lg:col-span-2">
+            <TrayCard title="Bills this financial year" bodyClassName="space-y-3 p-4">
+              {billUsage ? (
+                <>
+                  <p className="text-sm text-[#171717]">
+                    <strong>{billUsage.used.toLocaleString("en-IN")}</strong> of{" "}
+                    <strong>{billUsage.limit.toLocaleString("en-IN")}</strong> used
+                    {billUsage.used >= billUsage.limit ? (
+                      <span className="ml-2 font-semibold text-rose-700">Limit reached: new bills are stopped</span>
+                    ) : null}
+                  </p>
+                  <div className="h-2 overflow-hidden rounded-full bg-[#f1f1f2]" aria-hidden="true">
+                    <div
+                      className={`h-full ${billUsage.used >= billUsage.limit ? "bg-rose-600" : billUsage.used >= billUsage.limit * BILL_WARNING_AT ? "bg-amber-500" : "bg-[#171717]"}`}
+                      style={{ width: `${billUsage.limit > 0 ? Math.min(100, (billUsage.used / billUsage.limit) * 100) : 100}%` }}
+                    />
+                  </div>
+                </>
+              ) : null}
+              <div className="flex flex-wrap gap-1.5">
+                {[-1000, -500, 500, 1000].map((step) => (
+                  <button
+                    key={step}
+                    type="button"
+                    className={chip}
+                    disabled={busy !== null}
+                    onClick={() =>
+                      setBillLimit(String(Math.max(0, (billLimit.trim() === "" ? planBills : Number(billLimit)) + step)))
+                    }
+                  >
+                    {step > 0 ? "+" : "−"}
+                    {Math.abs(step).toLocaleString("en-IN")}
+                  </button>
+                ))}
+                <button type="button" className={chip} disabled={busy !== null || billLimit === ""} onClick={() => setBillLimit("")}>
+                  Use plan number
+                </button>
+              </div>
+              {billUsage && billLimit.trim() !== "" && Number(billLimit) <= billUsage.used ? (
+                <p className="text-xs font-medium text-rose-700">
+                  This is not above the bills already made, so new bills stop as soon as you save.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <Label htmlFor="cc-bills">Custom limit for this customer</Label>
+                  <Input
+                    id="cc-bills"
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    value={billLimit}
+                    onChange={(e) => setBillLimit(e.target.value)}
+                    placeholder={`Plan: ${planBills.toLocaleString("en-IN")}`}
+                    className="!w-48"
+                  />
+                </div>
+                <Button
+                  disabled={busy !== null || billLimit.trim() === savedBillLimit}
+                  onClick={() =>
+                    void run(
+                      "bills",
+                      () => setBillLimitAction(tenant.id, billLimit.trim() === "" ? null : Number(billLimit)),
+                      "Bill limit saved."
+                    )
+                  }
+                >
+                  {spinner("bills", <CheckCircle2 className="h-4 w-4" />)} Save limit
+                </Button>
+              </div>
+              <p className="text-[11.5px] text-[#77777d]">
+                Leave empty to use the plan&apos;s number ({planBills.toLocaleString("en-IN")} on {tierName(tenant.tier)}).
+                The count restarts on 1 April. Returns and held bills are not counted.
+              </p>
+            </TrayCard>
+          </div>
+        )}
 
         {/* Renewal */}
         <TrayCard title="Renewal date & days" bodyClassName="space-y-3 p-4">

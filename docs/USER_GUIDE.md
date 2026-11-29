@@ -1,6 +1,6 @@
 # Nexus ERP — Complete User Guide
 
-Version 1.6.0 · Web app and Windows app · Words in **bold** are the buttons and boxes you see on screen.
+Version 1.7.0 · Web app and Windows app · Words in **bold** are the buttons and boxes you see on screen.
 
 ## Contents
 
@@ -126,6 +126,8 @@ Open **Customers** → **Manage** on their row. Tabs: **Control Panel**, **Featu
 | Windows: a few extra days | **Give extra days** |
 | They paid | **Record payment** (moves the due date and can unblock) |
 | Move web ↔ Windows | Switch under **Which app they use** |
+| See bills used (web) | **Customers** list: **Bills this year** shows used and limit for every customer |
+| Raise or lower one customer's bill limit | **Manage** → **Bills this financial year** → **+500 / +1,000 / −500 / −1,000** or type a number → **Save limit**. **Use plan number** puts it back |
 | Windows: size of the online catalogue | **Usage & limits → Online Catalogue Products** (50 by default, 0 = off, up to 500) → **Save Limits** |
 | Windows: allow the online catalogue below T4 | **Features** → switch on **Live Website & Photo Showcase** |
 | They changed PC | **Allow a new PC** |
@@ -176,6 +178,8 @@ To open it again: Record payment / Give extra days  ──►  shop presses "Che
 | Web app: website and enquiries inbox | | | | ✔ |
 | Windows app: online catalogue (capped) | | | | ✔ |
 | **Users / shops** | 5 / 1 | 5 / 1 | 10 / 5 | 15 / 10 |
+| **Web app: bills per financial year** | 1,000 | 2,000 | 3,000 | 4,000 |
+| Windows app: bills | No limit | No limit | No limit | No limit |
 
 The Super Admin can switch single features on or off for a business. If a button or menu item is missing, check the plan first, then the person's permissions.
 
@@ -357,6 +361,20 @@ New Bill → Normal or GST → add items → customer → discount → payment �
 8. Press **Preview** to check, then **Close & Edit Bill** or **Finalize & Print**.
 
 Wholesale customers get wholesale prices, tax added on top (if GST is on) and their saved discount.
+
+### Web app: yearly bill limit
+
+Web shops can make a set number of bills from 1 April to 31 March (see [plans](#3-plans-who-gets-which-feature)). The Super Admin can change it for any shop. The Windows app has no limit.
+
+| | What happens |
+|---|---|
+| From 80% used | A warning on **Home** and **New Bill** shows how many are left |
+| Limit reached | New GST and Normal bills stop. **Hold**, viewing, printing, editing, returns, exchanges and receiving payments still work |
+| 1 April | The count starts again |
+
+- Counted: GST and Normal bills, including an exchange's replacement bill. Cancelling or deleting a bill does not give it back.
+- Not counted: held bills and return credit notes.
+- A bill made while offline is still accepted when it uploads, and is counted.
 
 ### 8.2 Hold a bill for later
 
@@ -655,6 +673,8 @@ The app compares your count with the expected cash: cash sales and cash received
 
 ### Website (web app, T4)
 
+Buyers see a saved copy of your pages, so the site stays fast. Changes you make to products, prices, photos or website settings show at once; stock changes from billing can take about 5 minutes.
+
 **Website** → switch **Show on Website** for each product, mark **New Arrival**, upload photos → **Website Settings** → **Copy Website Link** and share it. Products are hidden until you switch them on.
 
 ### Online Catalogue (Windows app, T4)
@@ -752,6 +772,7 @@ MONTH END
 | Windows app is locked | Pay, then **Check again**; offline, use an activation key |
 | "Reduce items that are over available stock" | Lower the quantity, add stock, or turn on **Allow Billing at 0 Stock** |
 | "UPI and card are more than the bill amount" | Lower those amounts |
+| "You have used all … bills for this financial year" (web) | Ask the Super Admin to raise the limit, or upgrade the plan |
 | GST bill of ₹50,000+ will not finalize | Add buyer name and billing address, or GSTIN |
 | Bill shows IGST but should be CGST + SGST | Check shop state and buyer's place of supply |
 | GSTIN not on the bill | Save it in **My Profile, Bank & GST** |

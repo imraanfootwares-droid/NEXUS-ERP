@@ -54,11 +54,13 @@ export async function createOrFinalizeInvoiceAction(payload: Record<string, unkn
     throw new Error("Invalid paid amount.");
   }
 
+  // Offline bills arrive only through the sync route, which numbers them by device.
+  const bill: Record<string, unknown> = { ...payload, offline: null };
   const canSaveCustomer = canAccess(ctx, "customers.manage", { isMutation: true }).allowed;
   const invoiceId = await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
-      const linked = canSaveCustomer ? await linkWalkInCustomer(client, ctx.tenant.id, payload) : payload;
+      const linked = canSaveCustomer ? await linkWalkInCustomer(client, ctx.tenant.id, bill) : bill;
       const res = await client.query<{ id: string }>(
         "SELECT public.create_invoice_atomic($1, $2::jsonb) AS id",
         [ctx.tenant.id, JSON.stringify({ ...linked, created_by: ctx.user.id })]
@@ -403,11 +405,14 @@ export async function processReturnOrExchangeAction(payload: Record<string, unkn
           created_by: ctx.user.id,
         };
 
+        // An exchange must work even when the year's bills are used up.
+        await client.query("SELECT set_config('app.exchange_bill', 'true', true)");
         const exInvRes = await client.query<{ id: string }>(
           "SELECT public.create_invoice_atomic($1, $2::jsonb) AS id",
           [ctx.tenant.id, JSON.stringify(repInvoicePayload)]
         );
         const exchangeInvoiceId = exInvRes.rows[0].id;
+        await client.query("SELECT set_config('app.exchange_bill', 'false', true)");
 
         return { creditNoteId: cnId, exchangeInvoiceId, netDifference: netDiff, settlementLabel };
       }

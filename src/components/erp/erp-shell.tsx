@@ -211,12 +211,17 @@ export function ErpShell({
     let active = true;
     // The server just verified accessBlock during SSR; persist it without firing an extra mount API call.
     const cached = readCachedBlock(tenant.id, ctx.user.id);
+    // Applied just after this effect, so it does not redraw the screen mid-update.
+    const apply = (block: typeof cached) =>
+      queueMicrotask(() => {
+        if (active) setLiveBlock(block);
+      });
     if (canReachServer()) {
       writeCachedBlock(tenant.id, ctx.user.id, ctx.accessBlock ?? null);
-      setLiveBlock(ctx.accessBlock ?? null);
-      if (cached && !ctx.accessBlock) void triggerSync();
+      apply(ctx.accessBlock ?? null);
+      if (cached && !ctx.accessBlock) queueMicrotask(() => void triggerSync());
     } else if (cached) {
-      setLiveBlock(cached);
+      apply(cached);
     }
 
     // Rare checks (30m) let Neon Postgres scale to zero when idle; every save still enforces blocks server-side.
