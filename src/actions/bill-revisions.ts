@@ -22,11 +22,18 @@ import {
   type RevisionRow,
 } from "@/lib/billing/revisions";
 import { withTenantTx } from "@/lib/db";
+import { saveRows } from "@/lib/trash/rows";
 import { moveItemToTrash } from "@/lib/trash/service";
+import { answer } from "@/lib/billing/action-result";
 import { historyLimit } from "@/lib/limits";
 
 const toIso = (value: unknown): string | null =>
   value ? (value instanceof Date ? value.toISOString() : String(value)) : null;
+
+const NOTHING_TO_REVERT = "This history entry has no earlier version to go back to.";
+
+/** History entries that "Revert" can really go back from. */
+const CAN_REVERT_SQL = "(action <> 'deleted' AND (entity_type = 'ledger_entry' OR before_snapshot ? 'items')) AS can_revert";
 
 async function loadInvoiceSnapshot(
   client: PoolClient,
@@ -371,6 +378,23 @@ async function applyInvoiceSnapshotUpdate(
   return finalAfter.id;
 }
 
+/** For the History window: the reason comes back as an answer the screen can show. */
+export async function revertVersionAction(entityType: RevisionEntityType, entityId: string, revisionId: string) {
+  return answer(async () => {
+    if (entityType === "invoice") await revertInvoiceToVersionAction(entityId, revisionId);
+    else if (entityType === "purchase") await revertPurchaseOrderToVersionAction(entityId, revisionId);
+    else await revertLedgerEntryToVersionAction(entityId, revisionId);
+    return {};
+  });
+}
+
+export async function deletePurchaseAction(purchaseId: string) {
+  return answer(async () => {
+    await deletePurchaseOrderAction(purchaseId);
+    return {};
+  });
+}
+
 /** Edit an existing finalized (or draft) bill with full stock/balance reconciliation & version history. */
 export async function updateFinalizedInvoiceAction(invoiceId: string, payload: Record<string, unknown>) {
   const ctx = await getServerSessionContext();
@@ -483,6 +507,8 @@ export async function revertInvoiceToVersionAction(invoiceId: string, revisionId
       );
       const rev = revRes.rows[0];
       if (!rev || !rev.before_snapshot) throw new Error("Selected history version was not found.");
+      // "Cancelled" and "Restored from Trash" entries hold no earlier copy of the bill.
+      if (!Array.isArray(rev.before_snapshot.items)) throw new Error(NOTHING_TO_REVERT);
 
       const before = await loadInvoiceSnapshot(client, ctx.tenant.id, invoiceId);
       if (!before) throw new Error("Bill not found.");
@@ -589,6 +615,18 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
 
       // Save to 15-day Trash Bin (when gated feature is active) BEFORE deleting
       if (ctx.enabledFeatures.trash_bin) {
+        const own = [invoiceId, ctx.tenant.id];
+        const rows = {
+          invoices: await saveRows(client, "invoices", "id = $1 AND tenant_id = $2", own),
+          invoice_items: await saveRows(client, "invoice_items", "invoice_id = $1 AND tenant_id = $2", own),
+          invoice_payments: await saveRows(client, "invoice_payments", "invoice_id = $1 AND tenant_id = $2", own),
+          party_ledger_entries: await saveRows(
+            client,
+            "party_ledger_entries",
+            "source_type = 'invoice' AND source_id = $1 AND tenant_id = $2",
+            own
+          ),
+        };
         await moveItemToTrash(client, {
           tenantId: ctx.tenant.id,
           entityType: "invoice",
@@ -596,7 +634,7 @@ export async function deleteInvoiceAction(invoiceId: string, reason?: string) {
           title: before.invoice_number || "Draft Bill",
           subtitle: `${before.customer_snapshot?.name || "Walk-In Customer"} · ${(before.items ?? []).length} item(s)${reason?.trim() ? ` · ${reason.trim()}` : ""}`,
           amount: before.grand_total,
-          snapshot: { ...before, due_removed: dueRemoved, stock_removed: stockRemoved },
+          snapshot: { ...before, due_removed: dueRemoved, stock_removed: stockRemoved, rows },
           deletedBy: ctx.user.id,
           deletedByName: ctx.user.full_name,
         });
@@ -674,6 +712,30 @@ export async function getPurchaseForEditAction(purchaseId: string): Promise<Purc
   );
 }
 
+/** Whether this purchase has ever moved stock. */
+async function purchaseTouchedStock(client: PoolClient, tenantId: string, purchaseId: string) {
+  const res = await client.query(
+    `SELECT 1 FROM public.stock_ledger
+     WHERE tenant_id = $1 AND ref_type IN ('purchase_order', 'purchase_delete') AND ref_id = $2 LIMIT 1`,
+    [tenantId, purchaseId]
+  );
+  return Boolean(res.rowCount);
+}
+
+/** What a purchase currently has on the shelf, per variant (survives delete and restore). */
+async function stockAddedByPurchase(client: PoolClient, tenantId: string, purchaseId: string) {
+  const res = await client.query<{ variant_id: string; qty: string }>(
+    `SELECT variant_id, SUM(change_qty)::text AS qty
+     FROM public.stock_ledger
+     WHERE tenant_id = $1 AND ref_type IN ('purchase_order', 'purchase_delete') AND ref_id = $2
+     GROUP BY variant_id
+     HAVING SUM(change_qty) > 0
+     ORDER BY variant_id ASC`,
+    [tenantId, purchaseId]
+  );
+  return res.rows.map((r) => ({ variant_id: r.variant_id, qty: Number(r.qty) }));
+}
+
 async function applyPurchaseSnapshotUpdate(
   client: PoolClient,
   params: {
@@ -699,8 +761,9 @@ async function applyPurchaseSnapshotUpdate(
     paid_amount: Number(paidAmount.toFixed(2)),
   };
 
-  // 1. Adjust branch stock by net delta per variant (finished goods)
-  if (before.purchase_type === "finished_goods") {
+  // 1. Adjust branch stock by net delta per variant (finished goods). A purchase that
+  // never added stock (recorded while stock tracking was off) is left alone.
+  if (before.purchase_type === "finished_goods" && (await purchaseTouchedStock(client, tenantId, before.id))) {
     const deltas = computeVariantStockDeltas(before.items, finalAfter.items, "purchase");
     const costByVariant = new Map<string, number>();
     for (const it of finalAfter.items) {
@@ -859,6 +922,7 @@ export async function revertPurchaseOrderToVersionAction(purchaseId: string, rev
       );
       const rev = revRes.rows[0];
       if (!rev || !rev.before_snapshot) throw new Error("Selected history version was not found.");
+      if (!Array.isArray(rev.before_snapshot.items)) throw new Error(NOTHING_TO_REVERT);
 
       const before = await loadPurchaseSnapshot(client, ctx.tenant.id, purchaseId);
       if (!before) throw new Error("Purchase bill not found.");
@@ -891,23 +955,21 @@ export async function deletePurchaseOrderAction(purchaseId: string, reason?: str
       const before = await loadPurchaseSnapshot(client, ctx.tenant.id, purchaseId);
       if (!before) throw new Error("Purchase bill not found.");
 
-      // Reverse stock added by this purchase bill
-      if (before.purchase_type === "finished_goods") {
-        const deltas = computeVariantStockDeltas(before.items, [], "purchase");
-        for (const { variantId, delta } of deltas) {
-          await client.query(
-            "SELECT public.apply_stock_delta($1, $2, $3, $4, 'adjustment', 'purchase_delete', $5, $6, true, NULL, $7)",
-            [
-              ctx.tenant.id,
-              before.branch_id,
-              variantId,
-              delta,
-              purchaseId,
-              ctx.user.id,
-              reason?.trim() || `Deleted purchase ${before.bill_number || "PO"}`,
-            ]
-          );
-        }
+      // Take back only the stock this purchase really added (stock ledger is the truth)
+      const stockRemoved = await stockAddedByPurchase(client, ctx.tenant.id, purchaseId);
+      for (const row of stockRemoved) {
+        await client.query(
+          "SELECT public.apply_stock_delta($1, $2, $3, $4, 'adjustment', 'purchase_delete', $5, $6, true, NULL, $7)",
+          [
+            ctx.tenant.id,
+            before.branch_id,
+            row.variant_id,
+            -row.qty,
+            purchaseId,
+            ctx.user.id,
+            reason?.trim() || `Deleted purchase ${before.bill_number || "PO"}`,
+          ]
+        );
       }
 
       // Reverse supplier unpaid balance
@@ -942,6 +1004,18 @@ export async function deletePurchaseOrderAction(purchaseId: string, reason?: str
 
       // Save to 15-day Trash Bin (when gated feature is active) BEFORE deleting
       if (ctx.enabledFeatures.trash_bin) {
+        const own = [purchaseId, ctx.tenant.id];
+        const rows = {
+          purchase_orders: await saveRows(client, "purchase_orders", "id = $1 AND tenant_id = $2", own),
+          purchase_items: await saveRows(client, "purchase_items", "purchase_order_id = $1 AND tenant_id = $2", own),
+          supplier_payments: await saveRows(client, "supplier_payments", "purchase_order_id = $1 AND tenant_id = $2", own),
+          party_ledger_entries: await saveRows(
+            client,
+            "party_ledger_entries",
+            "source_type = 'purchase' AND source_id = $1 AND tenant_id = $2",
+            own
+          ),
+        };
         await moveItemToTrash(client, {
           tenantId: ctx.tenant.id,
           entityType: "purchase",
@@ -949,7 +1023,7 @@ export async function deletePurchaseOrderAction(purchaseId: string, reason?: str
           title: before.bill_number ? `Purchase Bill ${before.bill_number}` : "Supplier Purchase Bill",
           subtitle: `${(before.items ?? []).length} item(s) · Paid ₹${before.paid_amount.toLocaleString("en-IN")}${reason?.trim() ? ` · ${reason.trim()}` : ""}`,
           amount: before.total_amount,
-          snapshot: { ...before, due_removed: dueRemoved },
+          snapshot: { ...before, due_removed: dueRemoved, stock_removed: stockRemoved, rows },
           deletedBy: ctx.user.id,
           deletedByName: ctx.user.full_name,
         });
@@ -1094,7 +1168,7 @@ export async function getRevisionHistoryAction(
       // snapshots are loaded server-side only when a user clicks Revert.
       const res = await client.query<RevisionRow>(
         `SELECT id, entity_type, entity_id, entity_label, version_no, action, summary,
-                changes_json, reverted_from_version, actor_name, created_at
+                changes_json, reverted_from_version, actor_name, created_at, ${CAN_REVERT_SQL}
          FROM public.bill_revisions
          WHERE tenant_id = $1 AND entity_type = $2 AND entity_id = $3
          ORDER BY version_no DESC

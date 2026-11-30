@@ -10,6 +10,7 @@ import { pgFriendlyMessage } from "@/lib/db/errors";
 import type { PaymentMode, ProductionStage } from "@/types/database";
 import { historyLimit } from "@/lib/limits";
 import { refreshShopPages } from "@/lib/storefront/refresh";
+import { purgeExpiredTrashForTenant } from "@/lib/trash/service";
 
 export async function createCustomerAction(input: {
   name: string;
@@ -318,17 +319,33 @@ export async function deleteSupplierAction(supplierId: string) {
   assertAccess(ctx, "suppliers.manage", { isMutation: true });
 
   try {
-    await withTenantTx(
+    const inTrash = await withTenantTx(
       { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
       async (client) => {
+        await purgeExpiredTrashForTenant(client, ctx.tenant.id);
+        // A purchase bill in Trash still needs its supplier to be restored.
+        const held = await client.query(
+          `SELECT 1 FROM public.trash_items
+           WHERE tenant_id = $1 AND entity_type = 'purchase' AND snapshot->>'supplier_id' = $2 LIMIT 1`,
+          [ctx.tenant.id, supplierId]
+        );
+        if (held.rowCount) return true;
         await client.query("DELETE FROM public.suppliers WHERE id = $1 AND tenant_id = $2", [
           supplierId,
           ctx.tenant.id,
         ]);
+        return false;
       }
     );
+    if (inTrash) {
+      return {
+        ok: false as const,
+        error: "This supplier has a purchase bill in Trash. Restore it, or delete it forever, before deleting the supplier.",
+      };
+    }
   } catch (err) {
-    if ((err as { code?: string })?.code === "23503") {
+    // 23001 is what newer databases (the Windows app's) report for the same thing.
+    if (["23503", "23001"].includes((err as { code?: string })?.code ?? "")) {
       return { ok: false as const, error: "This supplier has purchase bills or payments, so it can't be deleted." };
     }
     throw err;

@@ -10,6 +10,8 @@
     "lint": "eslint",
     "test": "vitest run --project unit",
     "test:windows": "node scripts/test-windows-features.mjs",
+    "test:bills": "node scripts/test-windows-features.mjs src/__integration__/bill-lifecycle",
+    "test:app-role": "node scripts/test-windows-features.mjs src/__integration__/app-role",
     "test:db": "vitest run --project db",
     "db:migrate": "tsx scripts/migrate.ts",
     "provision:owner": "tsx scripts/provision-owner.ts",

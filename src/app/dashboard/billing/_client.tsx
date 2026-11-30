@@ -216,8 +216,10 @@ export function BillingLedgerClient({
   const comesOffDue = !selectedExchangeVariant && hasCustomer ? Math.min(Number(returnBill?.due_amount ?? 0), roundedReturnValue) : 0;
   const refundDue = selectedExchangeVariant ? Math.max(0, -exchangeNetDiff) : Math.max(0, roundedReturnValue - comesOffDue);
 
-  const filtered = onlyOversold ? invoices.filter((i) => i.has_oversold) : invoices;
-  const oversoldCount = invoices.filter((i) => i.has_oversold).length;
+  // A cancelled bill no longer holds any stock, so there is nothing left to review (same count as Home).
+  const needsReview = (i: InvoiceListRow) => i.has_oversold && i.status !== "cancelled";
+  const filtered = onlyOversold ? invoices.filter(needsReview) : invoices;
+  const oversoldCount = invoices.filter(needsReview).length;
 
   const columns: ColumnDef<InvoiceListRow>[] = [
     {

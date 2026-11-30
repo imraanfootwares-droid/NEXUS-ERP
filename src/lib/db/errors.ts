@@ -13,6 +13,7 @@ export function pgFriendlyMessage(err: unknown): string | null {
       if (/gst_rate/.test(c)) return "GST % must be between 0 and 40.";
       if (/price|mrp|cost/.test(c)) return "Prices cannot be negative.";
       return "Some values are out of the allowed range.";
+    case "23001":
     case "23503":
       return "A linked record (branch, product or party) no longer exists. Refresh and try again.";
     case "22P02":

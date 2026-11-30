@@ -9,7 +9,9 @@ import yogaModule from "nexus-yoga.wasm";
 
 export * from "../../node_modules/yoga-layout/dist/src/generated/YGEnums.js";
 
-export async function loadYoga() {
+let ready = null;
+
+async function start() {
   const engine = await loadYogaImpl({
     instantiateWasm(imports, done) {
       const instance = new WebAssembly.Instance(yogaModule, imports);
@@ -17,5 +19,20 @@ export async function loadYoga() {
       return instance.exports;
     },
   });
-  return wrapAssembly(engine);
+  ready = wrapAssembly(engine);
+  return ready;
+}
+
+/**
+ * The PDF library keeps whatever this returns for the life of the server. A real
+ * promise would belong to the request that made it: if that request were stopped
+ * half way, every later PDF would fail. So it gets an object that starts the work
+ * again for whoever is waiting, until the engine is ready.
+ */
+export function loadYoga() {
+  return {
+    then(resolve, reject) {
+      return (ready ? Promise.resolve(ready) : start()).then(resolve, reject);
+    },
+  };
 }

@@ -48,16 +48,21 @@ async function detectSessionScope(): Promise<SessionScope> {
   return "tenant";
 }
 
+type CookieStore = Awaited<ReturnType<typeof cookies>>;
+
 /**
  * Request-memoized via React `cache()` so layout.tsx + page.tsx share a single
  * DB lookup per navigation, and collapsed into a single CTE SQL query to
  * eliminate 5x sequential round-trips to Neon Postgres.
  * Platform Admin and Tenant sessions are isolated in separate cookies so signing
  * into both in different tabs never logs out the other.
+ *
+ * The memo must be keyed on this request's own cookie store, never on the scope
+ * alone. When Cloudflare stops a render for using too much processor time, React's
+ * cache can stay pointed at that dead request, and every later request on the same
+ * server would then be given its sign-in, or wait for ever on its unfinished lookup.
  */
-const loadSessionForScope = cache(async (scope: SessionScope): Promise<SessionContext | null> => {
-  const cookieStore = await cookies();
-
+const loadSessionForScope = cache(async (cookieStore: CookieStore, scope: SessionScope): Promise<SessionContext | null> => {
   // Strictly dev-only mock session switcher (allows previewing all roles without a backend)
   if (isDevPreviewAllowed()) {
     const devRole = parseDevPreviewRole(cookieStore.get(DEV_ROLE_COOKIE)?.value);
@@ -257,5 +262,5 @@ export async function getServerSessionContext(
   scope?: SessionScope
 ): Promise<SessionContext | null> {
   const resolvedScope = scope ?? (await detectSessionScope());
-  return loadSessionForScope(resolvedScope);
+  return loadSessionForScope(await cookies(), resolvedScope);
 }

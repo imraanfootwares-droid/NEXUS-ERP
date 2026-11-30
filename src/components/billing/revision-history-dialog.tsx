@@ -7,9 +7,7 @@ import { toast } from "sonner";
 import {
   getRecentActivityHistoryAction,
   getRevisionHistoryAction,
-  revertInvoiceToVersionAction,
-  revertLedgerEntryToVersionAction,
-  revertPurchaseOrderToVersionAction,
+  revertVersionAction,
 } from "@/actions/bill-revisions";
 import { Badge, Button, Dialog } from "@/components/ui/primitives";
 import type { RevisionEntityType, RevisionRow } from "@/lib/billing/revisions";
@@ -81,18 +79,16 @@ export function RevisionHistoryDialog({
     }
     setRevertingId(rev.id);
     try {
-      if (rev.entity_type === "invoice") {
-        await revertInvoiceToVersionAction(rev.entity_id, rev.id);
-      } else if (rev.entity_type === "purchase") {
-        await revertPurchaseOrderToVersionAction(rev.entity_id, rev.id);
-      } else {
-        await revertLedgerEntryToVersionAction(rev.entity_id, rev.id);
+      const res = await revertVersionAction(rev.entity_type, rev.entity_id, rev.id);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
       }
       toast.success(`Reverted ${label} back to before Version ${rev.version_no}!`);
       router.refresh();
       setReloadTick((t) => t + 1);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not revert this version.");
+    } catch {
+      toast.error("Could not revert this version. Please try again.");
     } finally {
       setRevertingId(null);
     }
@@ -134,7 +130,7 @@ export function RevisionHistoryDialog({
           <div className="max-h-[62vh] space-y-3 overflow-y-auto pr-1">
             {rows.map((rev) => {
               const diffs = Array.isArray(rev.changes_json) ? rev.changes_json : [];
-              const canRevertRow = canRevert && mode === "entity" && rev.action !== "deleted";
+              const canRevertRow = canRevert && mode === "entity" && rev.action !== "deleted" && rev.can_revert !== false;
               return (
                 <div
                   key={rev.id}

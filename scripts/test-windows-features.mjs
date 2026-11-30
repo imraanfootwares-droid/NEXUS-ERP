@@ -42,7 +42,10 @@ try {
     publicKeyEncoding: { type: "spki", format: "pem" },
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
-  const result = spawnSync("npx", ["vitest", "run", "--project", "db", "src/__integration__", ...process.argv.slice(2)], {
+  // A file or folder given on the command line runs just that; otherwise every integration test.
+  const args = process.argv.slice(2);
+  const targets = args.some((a) => !a.startsWith("-")) ? args : ["src/__integration__", ...args];
+  const result = spawnSync("npx", ["vitest", "run", "--project", "db", ...targets], {
     cwd: root,
     stdio: "inherit",
     shell: true,

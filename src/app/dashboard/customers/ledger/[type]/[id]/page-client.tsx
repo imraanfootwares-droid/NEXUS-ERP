@@ -26,7 +26,7 @@ import {
 } from "@/actions/party-ledger";
 import { deleteBillAction } from "@/actions/billing";
 import {
-  deletePurchaseOrderAction,
+  deletePurchaseAction,
 } from "@/actions/bill-revisions";
 import { RevisionHistoryDialog } from "@/components/billing/revision-history-dialog";
 import { PurchaseEditDialog } from "@/components/ledger/purchase-edit-dialog";
@@ -547,11 +547,15 @@ export function PartyLedgerClient({
                                     }
                                     btn.disabled = true;
                                     try {
-                                      await deletePurchaseOrderAction(r.sourceId!);
+                                      const res = await deletePurchaseAction(r.sourceId!);
+                                      if (!res.ok) {
+                                        toast.error(res.error);
+                                        return;
+                                      }
                                       toast.success("Purchase bill deleted & stock reversed.");
                                       router.refresh();
-                                    } catch (err) {
-                                      toast.error(err instanceof Error ? err.message : "Could not delete purchase bill.");
+                                    } catch {
+                                      toast.error("Could not delete purchase bill. Please try again.");
                                     } finally {
                                       btn.disabled = false;
                                     }

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import {
   emptyTrashAction,
   permanentlyDeleteTrashItemAction,
-  restoreTrashItemAction,
+  restoreTrashAction,
 } from "@/actions/trash";
 import { Button, Card, CardContent } from "@/components/ui/primitives";
 import type { TrashEntityType, TrashItemRow } from "@/lib/trash/service";
@@ -52,11 +52,15 @@ export function TrashClient({
   const handleRestore = async (item: TrashItemRow) => {
     setBusyId(item.id);
     try {
-      await restoreTrashItemAction(item.id);
+      const res = await restoreTrashAction(item.id);
+      if (!res.ok) {
+        toast.error(res.error, { duration: 10000 });
+        return;
+      }
       toast.success(`Restored "${item.title}"!`);
       router.refresh();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not restore item.");
+    } catch {
+      toast.error("Could not restore item. Please try again.");
     } finally {
       setBusyId(null);
     }

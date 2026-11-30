@@ -6,7 +6,8 @@ import { linkWalkInCustomer } from "@/lib/billing/walk-in-customer";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { deleteInvoiceAction, updateFinalizedInvoiceAction } from "@/actions/bill-revisions";
-import { billErrorMessage, calculateReplacement } from "@/lib/billing/bill-math";
+import { answer } from "@/lib/billing/action-result";
+import { calculateReplacement } from "@/lib/billing/bill-math";
 import { loadInvoiceRenderProps } from "@/lib/billing/invoice-render-props";
 import { recordBillRevision } from "@/lib/billing/revisions";
 import { moveItemToTrash } from "@/lib/trash/service";
@@ -75,26 +76,6 @@ export async function createOrFinalizeInvoiceAction(payload: Record<string, unkn
   revalidatePath("/dashboard/stock");
   revalidatePath("/dashboard");
   return invoiceId;
-}
-
-/**
- * Production builds hide the text of anything a server action throws, so the
- * screens call these wrappers and get the reason back as a normal answer.
- */
-type BillResult<T = unknown> = ({ ok: true } & T) | { ok: false; error: string };
-
-async function answer<T extends object>(
-  work: () => Promise<T>,
-  items: Array<Record<string, unknown>> = []
-): Promise<BillResult<T>> {
-  try {
-    return { ok: true, ...(await work()) };
-  } catch (err) {
-    // Redirects and not-found are Next.js control flow, not billing errors.
-    if (String((err as { digest?: unknown })?.digest ?? "").startsWith("NEXT_")) throw err;
-    console.error("[billing]", err);
-    return { ok: false, error: billErrorMessage(err, items) };
-  }
 }
 
 export async function saveBillAction(payload: Record<string, unknown>, editInvoiceId?: string | null) {

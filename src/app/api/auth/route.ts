@@ -13,7 +13,7 @@ import {
 } from "@/lib/auth/crypto";
 import { DEV_ROLE_COOKIE } from "@/lib/dev/preview";
 import { isConfigured, isDesktopMode } from "@/lib/env";
-import { query, withPlatformTx } from "@/lib/db";
+import { query, withPlatformTx, withTenantTx } from "@/lib/db";
 import {
   CloudRequestError,
   getCloudBaseUrl,
@@ -209,9 +209,10 @@ export async function POST(request: NextRequest) {
 
     let kycStatus: string = "approved";
     if (user.tenant_id && !user.is_platform_admin) {
-      const kycRes = await query<{ kyc_status: string }>(
-        "SELECT kyc_status FROM public.tenants WHERE id = $1 LIMIT 1",
-        [user.tenant_id]
+      // Row level security shows a business's row only inside that business's context.
+      const tenantId = user.tenant_id;
+      const kycRes = await withTenantTx({ tenantId, isPlatformAdmin: false }, (client) =>
+        client.query<{ kyc_status: string }>("SELECT kyc_status FROM public.tenants WHERE id = $1 LIMIT 1", [tenantId])
       );
       kycStatus = kycRes.rows[0]?.kyc_status ?? "approved";
     }

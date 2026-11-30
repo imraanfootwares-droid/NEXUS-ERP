@@ -1,6 +1,9 @@
 import { isDesktopMode } from "@/lib/env";
 import type { PoolClient } from "pg";
 import type { LedgerItemLine } from "@/lib/ledger/party-ledger";
+import type { SavedRow, SavedTable } from "@/lib/trash/rows";
+
+export type SavedBillRows = Partial<Record<SavedTable, SavedRow[]>>;
 
 export type RevisionEntityType = "invoice" | "purchase" | "ledger_entry";
 export type RevisionAction = "created" | "edited" | "reverted" | "deleted" | "cancelled";
@@ -25,6 +28,8 @@ export interface RevisionRow {
   reverted_from_version: number | null;
   actor_name: string | null;
   created_at: string;
+  /** False when the entry holds no earlier copy to go back to. */
+  can_revert?: boolean;
 }
 
 export interface InvoiceItemSnapshot {
@@ -61,6 +66,8 @@ export interface InvoiceSnapshot {
   due_removed?: number;
   /** Goods a delete put back on the shelf, so a restore takes out the same again. */
   stock_removed?: Array<{ variant_id: string; qty: number }>;
+  /** The deleted bill's rows, exactly as stored. Bills deleted by an older version have none. */
+  rows?: SavedBillRows;
   template_id?: string | null;
   id: string;
   branch_id: string;
@@ -111,6 +118,9 @@ export interface PurchaseItemSnapshot {
 export interface PurchaseSnapshot {
   created_at?: string | null;
   due_removed?: number;
+  /** Stock a delete took back off the shelf, so a restore adds the same again. */
+  stock_removed?: Array<{ variant_id: string; qty: number }>;
+  rows?: SavedBillRows;
   id: string;
   branch_id: string;
   supplier_id: string;
