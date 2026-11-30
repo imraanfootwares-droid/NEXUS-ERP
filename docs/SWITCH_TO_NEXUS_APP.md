@@ -1,7 +1,30 @@
 # Switching the live website to the `nexus_app` database role
 
 Until this is done, the live Worker is believed to sign in as the database owner
-(not checked), which skips row level security. Do these steps in order.
+(not checked), which skips row level security.
+
+## The short way
+
+After step 2 (the release) is live, run this on the PC that has `.env.local` and the
+signed-in `cf` tool, at a quiet time:
+
+```powershell
+npm run db:app-role
+```
+
+It does steps 1, 3 and 4: checks the roles, asks you to type `SWITCH`, gives
+`nexus_app` a new password it never shows, tries that sign-in, updates the Worker
+secret and checks the website. If anything fails after the password changes, it puts
+the owner sign-in back by itself. Then do step 5. Running it again sets another new
+password, and the website may show errors for under a minute. To go back later:
+
+```powershell
+npm run db:app-role -- --undo
+```
+
+## By hand
+
+Do these steps in order.
 
 ## 1. Check the database first (Neon → SQL Editor)
 
@@ -41,7 +64,8 @@ ALTER ROLE nexus_app WITH PASSWORD 'paste-the-new-password';
 ## 4. Change the Worker secret
 
 1. Cloudflare dashboard → Workers & Pages → `app` → Settings → Variables and Secrets.
-2. Keep a private copy of the current `DATABASE_URL`, for going back.
+2. For going back, privately save the owner's pooled address from Neon's **Connect**
+   button (Cloudflare does not show a saved secret again).
 3. Set `DATABASE_URL` to the same pooled (`-pooler`) host and database, with the user
    `nexus_app` and the new password:
 
@@ -62,8 +86,8 @@ back into the Worker.
 - In the Neon SQL Editor, while using the site, the app's connections should show
   `nexus_app`: `SELECT usename, count(*) FROM pg_stat_activity GROUP BY 1;`
 
-**To go back:** put the saved `DATABASE_URL` into the secret. Nothing in the database
-needs undoing.
+**To go back:** `npm run db:app-role -- --undo`, or put the owner's pooled address into
+the secret. Nothing in the database needs undoing.
 
 ## What this protects, and what it does not
 

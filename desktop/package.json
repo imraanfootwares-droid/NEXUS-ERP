@@ -1,6 +1,6 @@
 {
   "name": "nexus-erp-desktop",
-  "version": "1.8.5",
+  "version": "1.8.6",
   "description": "Nexus ERP \u2014 Offline Windows Desktop Application",
   "private": true,
   "main": "main.cjs",
