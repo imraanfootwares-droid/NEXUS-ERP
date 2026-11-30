@@ -37,3 +37,6 @@ Thumbs.db
 # Desktop licensing private keys & Windows installer build outputs
 .license-keys/
 dist-desktop/
+
+# Test plan with test passwords (never publish)
+QA-TEST-PLAN.md

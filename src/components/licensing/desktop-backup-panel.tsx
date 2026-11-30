@@ -16,6 +16,22 @@ import {
 import { toast } from "sonner";
 import type { LicenseEvaluation } from "@/lib/licensing/types";
 
+interface BackupCopyStatus {
+  folder: string | null;
+  target: string | null;
+  lastCopyAt: string | null;
+  lastCopyFile: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  keep: number;
+}
+
+type DesktopBridge = {
+  chooseBackupFolder?: () => Promise<{ ok: boolean; folder?: string; canceled?: boolean }>;
+  openFolder?: (folder: string) => Promise<{ ok: boolean }>;
+};
+const desktopBridge = () => (window as unknown as { nexusDesktop?: DesktopBridge }).nexusDesktop;
+
 interface LocalBackupItem {
   filename: string;
   sizeBytes: number;
@@ -29,6 +45,8 @@ export function DesktopBackupPanel() {
   const [cloudConfigured, setCloudConfigured] = useState(false);
   const [storage, setStorage] = useState<{ folder: string; backupCount: number; backupBytes: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [copies, setCopies] = useState<BackupCopyStatus | null>(null);
+  const [typedFolder, setTypedFolder] = useState("");
 
   const fetchPanelState = useCallback(async () => {
     const licRes = await fetch("/api/desktop/license", { cache: "no-store" });
@@ -39,6 +57,7 @@ export function DesktopBackupPanel() {
     let backupsList: LocalBackupItem[] = [];
     let isCloud = false;
     let place: { folder: string; backupCount: number; backupBytes: number } | null = null;
+    let copyStatus: BackupCopyStatus | null = null;
     const bkpRes = await fetch("/api/desktop/backup", { cache: "no-store" });
     if (bkpRes.ok) {
       const bkpData = (await bkpRes.json()) as {
@@ -46,14 +65,16 @@ export function DesktopBackupPanel() {
         cloudConfigured?: boolean;
         dataFolder?: string;
         backupsBytes?: number;
+        copies?: BackupCopyStatus;
       };
+      copyStatus = bkpData.copies ?? null;
       backupsList = bkpData.backups ?? [];
       isCloud = Boolean(bkpData.cloudConfigured);
       if (bkpData.dataFolder) {
         place = { folder: bkpData.dataFolder, backupCount: backupsList.length, backupBytes: bkpData.backupsBytes ?? 0 };
       }
     }
-    return { license: licData.license ?? null, backups: backupsList, cloudConfigured: isCloud, storage: place };
+    return { license: licData.license ?? null, backups: backupsList, cloudConfigured: isCloud, storage: place, copies: copyStatus };
   }, []);
 
   const load = useCallback(async () => {
@@ -65,6 +86,7 @@ export function DesktopBackupPanel() {
       setBackups(data.backups);
       setCloudConfigured(data.cloudConfigured);
       setStorage(data.storage);
+      setCopies(data.copies);
     } catch {
       // not in desktop mode
     }
@@ -80,6 +102,7 @@ export function DesktopBackupPanel() {
         setBackups(data.backups);
         setCloudConfigured(data.cloudConfigured);
         setStorage(data.storage);
+        setCopies(data.copies);
       })
       .catch(() => undefined);
     return () => {
@@ -123,6 +146,51 @@ export function DesktopBackupPanel() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const copyAction = async (body: Record<string, unknown>, busyKey: string) => {
+    setBusy(busyKey);
+    try {
+      const res = await fetch("/api/desktop/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string | null; copies?: BackupCopyStatus };
+      if (data.copies) setCopies(data.copies);
+      return { ok: res.ok && Boolean(data.ok), error: data.error ?? null };
+    } catch {
+      return { ok: false, error: "Could not reach Nexus ERP. Please try again." };
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveFolder = async (folder: string) => {
+    const res = await copyAction({ action: "set_copy_folder", folder }, "copy_folder");
+    if (!res.ok) {
+      toast.error(res.error || "That folder cannot be used.");
+      return;
+    }
+    toast.success("Folder saved. Making a backup and copying it there…");
+    const first = await copyAction({ action: "copy_now" }, "copy_now");
+    if (first.ok) toast.success("Backup copied. Every backup from now on is copied there too.");
+    else toast.error(first.error || "The backup was saved on this PC but could not be copied.");
+    await load();
+  };
+
+  const chooseFolder = async () => {
+    const bridge = desktopBridge();
+    if (!bridge?.chooseBackupFolder) {
+      if (!typedFolder.trim()) {
+        toast.info("Type the folder path below (for example E:\\ or D:\\Backups), then press Use this folder.");
+        return;
+      }
+      await saveFolder(typedFolder.trim());
+      return;
+    }
+    const picked = await bridge.chooseBackupFolder();
+    if (picked.ok && picked.folder) await saveFolder(picked.folder);
   };
 
   const restoreFromFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -278,6 +346,109 @@ export function DesktopBackupPanel() {
             {storage.backupCount === 1 ? "" : "s"} use {(storage.backupBytes / (1024 * 1024)).toFixed(1)} MB. Copy a backup
             to a USB drive now and then, in case this PC fails.
           </p>
+        </div>
+      )}
+
+      {copies && (
+        <div className="space-y-2 rounded-lg bg-white p-3 text-xs ring-1 ring-zinc-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-semibold text-zinc-900">Extra copy of every backup</p>
+              <p className="text-zinc-500">
+                Pick a USB drive, another drive (D:) or a Google Drive / OneDrive folder. Every backup is also saved
+                there, automatic ones too, so a broken PC does not take your backups with it.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={() => void chooseFolder()}
+                className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1.5 font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> {copies.folder ? "Change folder" : "Choose folder"}
+              </button>
+              {copies.folder && (
+                <>
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={async () => {
+                      const res = await copyAction({ action: "copy_now" }, "copy_now");
+                      if (res.ok) toast.success("A fresh backup was copied to your folder.");
+                      else toast.error(res.error || "The backup was saved on this PC but could not be copied.");
+                      await load();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> {busy === "copy_now" ? "Copying…" : "Copy now"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const opened = copies.target ? await desktopBridge()?.openFolder?.(copies.target) : undefined;
+                      if (!opened?.ok) toast.info(`Open this folder in File Explorer: ${copies.target}`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-medium text-zinc-800 hover:bg-zinc-50"
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={async () => {
+                      if (!confirm("Stop copying backups to this folder? Copies already there stay.")) return;
+                      const res = await copyAction({ action: "set_copy_folder", folder: null }, "copy_folder");
+                      if (res.ok) toast.success("Backups are no longer copied. They are still saved on this PC.");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
+                  >
+                    Stop copying
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {!desktopBridge()?.chooseBackupFolder && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                value={typedFolder}
+                onChange={(e) => setTypedFolder(e.target.value)}
+                placeholder="Folder path, e.g. E:\ or D:\Backups"
+                aria-label="Backup copy folder path"
+                className="h-8 min-w-[220px] flex-1 rounded-md border border-zinc-300 bg-white px-2 font-mono"
+              />
+              <button
+                type="button"
+                disabled={Boolean(busy) || !typedFolder.trim()}
+                onClick={() => void saveFolder(typedFolder.trim())}
+                className="h-8 rounded-md border border-zinc-300 bg-white px-2.5 font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+              >
+                Use this folder
+              </button>
+            </div>
+          )}
+
+          {copies.folder ? (
+            <div className="space-y-0.5">
+              <p className="break-all font-mono text-zinc-700">{copies.target}</p>
+              {copies.lastError && (!copies.lastCopyAt || (copies.lastErrorAt ?? "") > copies.lastCopyAt) ? (
+                <p className="rounded-md bg-amber-50 px-2 py-1 text-amber-800">
+                  Last copy failed{copies.lastErrorAt ? ` (${new Date(copies.lastErrorAt).toLocaleString("en-IN")})` : ""}:{" "}
+                  {copies.lastError} Your backups are still saved on this PC.
+                </p>
+              ) : copies.lastCopyAt ? (
+                <p className="text-emerald-700">
+                  Last copied {new Date(copies.lastCopyAt).toLocaleString("en-IN")}. The newest {copies.keep} copies are kept there.
+                </p>
+              ) : (
+                <p className="text-zinc-500">No copy yet — press Copy now.</p>
+              )}
+            </div>
+          ) : (
+            <p className="text-zinc-500">Off — backups are saved on this PC only.</p>
+          )}
         </div>
       )}
 

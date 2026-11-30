@@ -2,7 +2,10 @@ import { createReadStream, statSync } from "fs";
 import { NextResponse, type NextRequest } from "next/server";
 import { Readable } from "stream";
 import { z } from "zod";
+import { canAccess } from "@/lib/auth/access";
 import { isSameOriginRequest } from "@/lib/auth/crypto";
+import { getServerSessionContext } from "@/lib/auth/session";
+import { getBackupCopyStatus, setBackupCopyFolder } from "@/lib/backups/backup-copies";
 import { env, isDesktopMode } from "@/lib/env";
 import { getDesktopDataDir } from "@/lib/storage/local-storage";
 import {
@@ -25,7 +28,16 @@ const postSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("restore_cloud"), licenseId: z.string().optional() }),
   z.object({ action: z.literal("restore_latest_local") }),
   z.object({ action: z.literal("restore_base64"), dataBase64: z.string().min(32) }),
+  z.object({ action: z.literal("set_copy_folder"), folder: z.string().max(1000).nullable() }),
+  z.object({ action: z.literal("copy_now") }),
 ]);
+
+/** Changing where backups are copied is for the owner, or staff allowed to manage backups. */
+async function canManageBackups(): Promise<boolean> {
+  const ctx = await getServerSessionContext();
+  if (!ctx?.tenant) return false;
+  return ctx.user.role === "owner" || canAccess(ctx, "backups.manage").allowed;
+}
 
 function isAuthorizedDesktopCaller(request: NextRequest): boolean {
   const internalHdr = request.headers.get("x-nexus-internal-secret");
@@ -67,6 +79,7 @@ export async function GET(request: NextRequest) {
       backups,
       backupsBytes: backups.reduce((sum, b) => sum + b.sizeBytes, 0),
       dataFolder: getDesktopDataDir(),
+      copies: getBackupCopyStatus(),
       cloudConfigured: Boolean(env.NEXUS_LICENSE_SERVER_URL),
     },
     { headers: { "Cache-Control": "no-store" } }
@@ -108,10 +121,27 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    if (parsed.data.action === "set_copy_folder" || parsed.data.action === "copy_now") {
+      if (!(await canManageBackups())) {
+        return NextResponse.json({ error: "Only the owner can change where backups are copied." }, { status: 403 });
+      }
+      if (parsed.data.action === "set_copy_folder") {
+        try {
+          return NextResponse.json({ ok: true, copies: setBackupCopyFolder(parsed.data.folder) });
+        } catch (err) {
+          return NextResponse.json({ error: err instanceof Error ? err.message : "That folder cannot be used." }, { status: 400 });
+        }
+      }
+      // A fresh backup, so the copy is up to date; it is copied as part of saving.
+      const res = await captureDesktopBackup();
+      return NextResponse.json({ ok: res.copy.copied, error: res.copy.error, filename: res.filename, copies: getBackupCopyStatus() });
+    }
+
     if (parsed.data.action === "backup_local") {
       const res = await captureDesktopBackup();
       return NextResponse.json({
         ok: true,
+        copy: res.copy,
         filename: res.filename,
         sizeBytes: res.sizeBytes,
         tableCount: res.tableCount,

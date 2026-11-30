@@ -669,6 +669,25 @@ app.whenReady().then(async () => {
 
     // Settings → "Open folder": shows where the shop's data lives on this PC.
     ipcMain.handle("app:open-data-folder", async () => ({ ok: (await shell.openPath(dataDir)) === "" }));
+    // Settings → Backups → "Choose folder": where an extra copy of every backup goes.
+    ipcMain.handle("app:choose-backup-folder", async (event) => {
+      if (!event.senderFrame || !event.senderFrame.url.startsWith(`${activeAppUrl}/`)) return { ok: false };
+      const res = await dialog.showOpenDialog(mainWindow ?? undefined, {
+        title: "Choose where to keep a copy of every backup",
+        buttonLabel: "Use this folder",
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
+      return { ok: true, folder: res.filePaths[0] };
+    });
+    ipcMain.handle("app:open-folder", async (event, folder) => {
+      if (!event.senderFrame || !event.senderFrame.url.startsWith(`${activeAppUrl}/`)) return { ok: false };
+      // Folders only: opening a file would run it.
+      if (typeof folder !== "string" || !path.isAbsolute(folder) || !fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
+        return { ok: false };
+      }
+      return { ok: (await shell.openPath(folder)) === "" };
+    });
     // "Send bill": the PDF goes on the clipboard and the customer's chat opens.
     ipcMain.handle("whatsapp:send-bill", async (event, bill) => {
       if (!event.senderFrame || !event.senderFrame.url.startsWith(`${activeAppUrl}/`)) return { ok: false };

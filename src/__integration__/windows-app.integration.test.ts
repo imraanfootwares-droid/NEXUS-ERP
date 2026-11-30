@@ -2035,6 +2035,46 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
     }, 60_000);
   });
 
+  describe("an extra copy of every backup in a folder the shop picks", () => {
+    it("copies each backup there, notes a missing drive, and refuses its own data folder", async () => {
+      const fs = await import("fs");
+      const os = await import("os");
+      const path = await import("path");
+      const { POST, GET } = await import("@/app/api/desktop/backup/route");
+      const post = async (body: unknown) => {
+        const res = await call(POST as any, request("/api/desktop/backup", { method: "POST", body }));
+        return { status: res.status, ...(await res.json()) };
+      };
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-usb-"));
+      const copiesIn = () =>
+        fs.existsSync(path.join(folder, "Nexus ERP backups"))
+          ? fs.readdirSync(path.join(folder, "Nexus ERP backups")).filter((f) => f.endsWith(".nexusbackup"))
+          : [];
+
+      const { getDesktopDataDir } = await import("@/lib/storage/local-storage");
+      expect((await post({ action: "set_copy_folder", folder: getDesktopDataDir() })).status, "not its own folder").toBe(400);
+      expect((await post({ action: "set_copy_folder", folder: path.join(folder, "missing") })).status).toBe(400);
+
+      const set = await post({ action: "set_copy_folder", folder });
+      expect(set, JSON.stringify(set)).toMatchObject({ ok: true, copies: { folder } });
+      const saved = await post({ action: "backup_local" });
+      expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, copy: { copied: true } });
+      expect(copiesIn()).toContain(saved.filename);
+      const listed = await (await call(GET as any, request("/api/desktop/backup"))).json();
+      expect(listed.copies).toMatchObject({ folder, lastCopyFile: saved.filename, lastError: null });
+
+      // The drive is unplugged: the backup is still made on the PC and the failure is noted.
+      fs.rmSync(folder, { recursive: true, force: true });
+      const unplugged = await post({ action: "backup_local" });
+      expect(unplugged, JSON.stringify(unplugged)).toMatchObject({ ok: true, copy: { copied: false } });
+      const after = await (await call(GET as any, request("/api/desktop/backup"))).json();
+      expect(after.copies.lastError).toMatch(/not there/);
+
+      expect(await post({ action: "set_copy_folder", folder: null })).toMatchObject({ ok: true, copies: { folder: null } });
+      expect((await post({ action: "backup_local" })).copy).toEqual({ copied: false, error: null });
+    }, 120_000);
+  });
+
   describe("lenient products and quick restock", () => {
     it("makes a code when none is typed, keeps it on edit, and restocks every size at once", async () => {
       await applyLicence();

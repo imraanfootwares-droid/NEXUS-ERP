@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { copyBackupToChosenFolder } from "@/lib/backups/backup-copies";
 import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
@@ -117,6 +118,8 @@ export async function captureDesktopBackup(): Promise<{
   tableCount: number;
   rowCount: number;
   assetCount: number;
+  /** The extra copy in the folder the shop chose: copied, or why not (null error = copies are off). */
+  copy: { copied: boolean; error: string | null };
 }> {
   return withBackupMutex(async () => {
     const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(2).toString("hex")}`;
@@ -192,6 +195,8 @@ export async function captureDesktopBackup(): Promise<{
     }
 
     pruneLocalBackups();
+    // Only a backup that was read back in full is copied to the shop's own folder.
+    const copy = copyBackupToChosenFolder(filePath);
     return {
       filePath,
       filename,
@@ -199,6 +204,7 @@ export async function captureDesktopBackup(): Promise<{
       tableCount: counts.tables,
       rowCount: counts.rows,
       assetCount: counts.assets,
+      copy,
     };
   });
 }
