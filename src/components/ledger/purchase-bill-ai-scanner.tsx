@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import {
   Check,
   ChevronDown,
@@ -43,6 +44,7 @@ export function PurchaseBillAiScanner({
   onApplyParsedBill,
 }: PurchaseBillAiScannerProps) {
   const [open, setOpen] = useState(false);
+  const shopUnit = useShopUnit();
   const [showPromptText, setShowPromptText] = useState(false);
   const [copied, setCopied] = useState(false);
   const [rawReply, setRawReply] = useState("");
@@ -234,7 +236,7 @@ export function PurchaseBillAiScanner({
                     Preview: What Will Be Added to Stock
                   </p>
                   <p className="text-[11px] text-emerald-800">
-                    {preview.items.length} product(s) · <strong>{totalPreviewPairs} pairs/pcs</strong> · Est. Total{" "}
+                    {preview.items.length} product(s) · <strong>{totalPreviewPairs} {shopUnit.many}</strong> · Est. Total{" "}
                     <strong>{money(totalPreviewAmount)}</strong>
                     {newProductsCount > 0 && ` · ${newProductsCount} new product(s) will be auto-created`}
                   </p>

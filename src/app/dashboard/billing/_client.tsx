@@ -67,6 +67,7 @@ export function BillingLedgerClient({
   canReturn,
   canUseHistory = false,
   canReceive = false,
+  hasTrash = false,
 }: {
   invoices: InvoiceListRow[];
   canEdit: boolean;
@@ -74,6 +75,8 @@ export function BillingLedgerClient({
   canReturn: boolean;
   canUseHistory?: boolean;
   canReceive?: boolean;
+  /** Deleted bills go to Trash, where they can be restored. */
+  hasTrash?: boolean;
 }) {
   const router = useRouter();
   const [onlyOversold, setOnlyOversold] = useState(false);
@@ -225,6 +228,12 @@ export function BillingLedgerClient({
       render: (r) => (
         <div>
           <span className="font-semibold text-slate-900">{r.invoice_number || "DRAFT"}</span>
+          {r.invoice_type === "sale" && (
+            <Badge className="ml-1.5 bg-sky-50 text-sky-800 shadow-[0_0_0_1px_rgba(2,132,199,.25)]">GST Bill</Badge>
+          )}
+          {r.invoice_type === "estimate_bill_of_supply" && (
+            <Badge className="ml-1.5 bg-amber-50 text-amber-800 shadow-[0_0_0_1px_rgba(217,119,6,.3)]">Normal Bill</Badge>
+          )}
           {r.invoice_type === "return_credit_note" && <Badge variant="info" className="ml-1.5">Credit Note</Badge>}
           {r.has_oversold && <Badge variant="danger" className="ml-1.5">Oversold</Badge>}
           <div className="text-[11px] text-slate-500">{r.branch_name}</div>
@@ -402,13 +411,15 @@ export function BillingLedgerClient({
           {r.status !== "draft" && r.invoice_type !== "return_credit_note" && canCancel && canUseHistory && (
             <button
               type="button"
-              title="Delete bill permanently (restores stock & balance)"
+              title={hasTrash ? "Move bill to Trash (restores stock & balance)" : "Delete bill permanently (restores stock & balance)"}
               onClick={async (e) => {
                 const btn = e.currentTarget;
                 if (btn.disabled) return;
                 if (
                   !confirm(
-                    `Delete bill ${r.invoice_number || ""} permanently?\n\nStock & customer balance will be reversed and a record will stay in Change History.`
+                    hasTrash
+                      ? `Move bill ${r.invoice_number || ""} to Trash?\n\nStock & customer balance will be reversed. You can restore it from Trash.`
+                      : `Delete bill ${r.invoice_number || ""} permanently?\n\nStock & customer balance will be reversed and a record will stay in Change History.`
                   )
                 ) {
                   return;
@@ -420,7 +431,7 @@ export function BillingLedgerClient({
                     toast.error(res.error);
                     return;
                   }
-                  toast.success(`Bill ${r.invoice_number || ""} deleted & stock restored.`);
+                  toast.success(`Bill ${r.invoice_number || ""} ${hasTrash ? "moved to Trash" : "deleted"} & stock restored.`);
                   router.refresh();
                 } catch {
                   toast.error("Could not delete this bill. Please try again.");

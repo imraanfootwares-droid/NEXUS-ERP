@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { buildCsvZip, buildWorkbook, type ExportSheet } from "./full-export";
+import { buildCsvZip, buildWorkbook, type ExportSheet, type SheetPhotos } from "./full-export";
 import { buildExportPdf } from "./full-export-pdf";
 
 const CONTENT: Record<string, { ext: string; type: string }> = {
@@ -15,12 +15,13 @@ export async function exportResponse(
   format: string,
   name: string,
   title: string,
-  logo: string | null = null
+  logo: string | null = null,
+  pictures?: SheetPhotos
 ) {
   const now = new Date();
   const body =
     format === "xlsx"
-      ? buildWorkbook(sheets)
+      ? buildWorkbook(sheets, pictures)
       : format === "csv"
       ? buildCsvZip(sheets)
       : await buildExportPdf(sheets, title, now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }), { logo });

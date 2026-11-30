@@ -36,9 +36,9 @@ export default async function DashboardOverviewPage() {
               `SELECT
                  COALESCE(SUM(CASE WHEN (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date THEN (CASE WHEN invoice_type = 'return_credit_note' THEN -grand_total ELSE grand_total END) ELSE 0 END), 0)::text AS today_sales,
                  COALESCE(SUM(CASE WHEN invoice_type = 'return_credit_note' THEN -grand_total ELSE grand_total END), 0)::text AS month_sales,
-                 COALESCE(SUM(CASE WHEN invoice_type = 'sale' THEN due_amount ELSE 0 END), 0)::text AS total_dues
+                 COALESCE(SUM(CASE WHEN invoice_type <> 'return_credit_note' THEN due_amount ELSE 0 END), 0)::text AS total_dues
                FROM public.invoices
-               WHERE tenant_id = $1 AND status NOT IN ('draft','cancelled') AND invoice_type IN ('sale', 'return_credit_note') AND branch_id = ANY($2::uuid[])
+               WHERE tenant_id = $1 AND status NOT IN ('draft','cancelled') AND invoice_type IN ('sale', 'estimate_bill_of_supply', 'return_credit_note') AND branch_id = ANY($2::uuid[])
                  AND (created_at AT TIME ZONE 'Asia/Kolkata')::date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date`,
               [ctx.tenant!.id, scope.ids]
             )
@@ -49,7 +49,7 @@ export default async function DashboardOverviewPage() {
                       COALESCE(SUM(CASE WHEN i.invoice_type = 'return_credit_note' THEN -ii.line_total ELSE ii.line_total END), 0)::float AS revenue,
                       COALESCE(SUM(CASE WHEN i.invoice_type = 'return_credit_note' THEN -(ii.qty * ii.cost_price_snapshot) ELSE (ii.qty * ii.cost_price_snapshot) END), 0)::float AS cogs
                FROM public.branches b
-               LEFT JOIN public.invoices i ON i.branch_id = b.id AND i.tenant_id = $1 AND i.status NOT IN ('draft','cancelled') AND i.invoice_type IN ('sale', 'return_credit_note')
+               LEFT JOIN public.invoices i ON i.branch_id = b.id AND i.tenant_id = $1 AND i.status NOT IN ('draft','cancelled') AND i.invoice_type IN ('sale', 'estimate_bill_of_supply', 'return_credit_note')
                LEFT JOIN public.invoice_items ii ON ii.invoice_id = i.id AND ii.tenant_id = $1
                WHERE b.tenant_id = $1 AND b.id = ANY($2::uuid[])
                GROUP BY b.id, b.name`,
@@ -66,7 +66,7 @@ export default async function DashboardOverviewPage() {
                       b.name AS branch_name, i.grand_total::text, i.due_amount::text, i.status, i.created_at
                FROM public.invoices i
                LEFT JOIN public.branches b ON b.id = i.branch_id
-               WHERE i.tenant_id = $1 AND i.status <> 'draft' AND i.invoice_type = 'sale' AND i.branch_id = ANY($2::uuid[])
+               WHERE i.tenant_id = $1 AND i.status <> 'draft' AND i.invoice_type IN ('sale', 'estimate_bill_of_supply') AND i.branch_id = ANY($2::uuid[])
                ORDER BY i.created_at DESC
                LIMIT 8`,
               [ctx.tenant!.id, scope.ids]

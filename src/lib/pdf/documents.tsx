@@ -1,4 +1,5 @@
 ﻿import React from "react";
+import { ledgerLabels } from "@/lib/ledger/labels";
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import {
   CATALOGUE_PRICE_LABEL,
@@ -882,6 +883,7 @@ export const renderPartyLedgerPdfBuffer = inBackground("party-ledger", renderPar
 export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<Buffer> {
   const fmtMoney = (n: number) =>
     Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const labels = ledgerLabels(data.partyType);
 
   // A very long statement is laid out in sections of about this many lines.
   const sections = intoPages(
@@ -935,21 +937,21 @@ export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<B
             </Text>
           </View>
           <View style={{ flex: 1, borderWidth: 0.75, borderColor: "#e4e4e7", borderRadius: 6, padding: 7, backgroundColor: "#fafafa" }}>
-            <Text style={{ fontSize: 6.5, fontWeight: "bold", color: "#71717a" }}>TOTAL DEBIT</Text>
+            <Text style={{ fontSize: 6.5, fontWeight: "bold", color: "#71717a" }}>{labels.totalDebit.toUpperCase()}</Text>
             <Text style={{ fontSize: 10.5, fontWeight: "bold", color: "#171717", marginTop: 2 }}>
-              Rs.{fmtMoney(data.totalDebit)} Dr
+              Rs.{fmtMoney(data.totalDebit)} {labels.debitSide}
             </Text>
           </View>
           <View style={{ flex: 1, borderWidth: 0.75, borderColor: "#e4e4e7", borderRadius: 6, padding: 7, backgroundColor: "#fafafa" }}>
-            <Text style={{ fontSize: 6.5, fontWeight: "bold", color: "#71717a" }}>TOTAL CREDIT</Text>
+            <Text style={{ fontSize: 6.5, fontWeight: "bold", color: "#71717a" }}>{labels.totalCredit.toUpperCase()}</Text>
             <Text style={{ fontSize: 10.5, fontWeight: "bold", color: "#047857", marginTop: 2 }}>
-              Rs.{fmtMoney(data.totalCredit)} Cr
+              Rs.{fmtMoney(data.totalCredit)} {labels.creditSide}
             </Text>
           </View>
           <View style={{ flex: 1, borderWidth: 0.75, borderColor: "#d4d4d8", borderRadius: 6, padding: 7, backgroundColor: "#f4f4f5" }}>
             <Text style={{ fontSize: 6.5, fontWeight: "bold", color: "#52525b" }}>CLOSING BALANCE</Text>
             <Text style={{ fontSize: 10.5, fontWeight: "bold", color: "#171717", marginTop: 2 }}>
-              Rs.{fmtMoney(Math.abs(data.closingBalance))} {data.closingBalance >= 0 ? "Dr" : "Cr"}
+              Rs.{fmtMoney(Math.abs(data.closingBalance))} {labels.side(data.closingBalance)}
             </Text>
           </View>
         </View>
@@ -964,8 +966,8 @@ export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<B
             <Text style={{ width: "16%" }}>DATE &amp; TIME</Text>
             <Text style={{ width: "10%" }}>CH./VOC</Text>
             <Text style={{ width: "28%" }}>PARTICULARS</Text>
-            <Text style={{ width: "12%", textAlign: "right" }}>DEBIT (Rs.)</Text>
-            <Text style={{ width: "11%", textAlign: "right" }}>CREDIT (Rs.)</Text>
+            <Text style={{ width: "12%", textAlign: "right" }}>{labels.debit.toUpperCase()} (Rs.)</Text>
+            <Text style={{ width: "11%", textAlign: "right" }}>{labels.credit.toUpperCase()} (Rs.)</Text>
             <Text style={{ width: "13%", textAlign: "right" }}>BALANCE (Rs.)</Text>
             <Text style={{ width: "10%", textAlign: "right" }}>BUILT BY</Text>
           </View>
@@ -1033,7 +1035,7 @@ export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<B
                     {r.credit > 0 ? fmtMoney(r.credit) : "-"}
                   </Text>
                   <Text style={{ width: "13%", textAlign: "right", fontWeight: "bold", fontSize: 7.5, color: "#171717" }}>
-                    {fmtMoney(Math.abs(r.balance))} {r.balance >= 0 ? "Dr" : "Cr"}
+                    {fmtMoney(Math.abs(r.balance))} {labels.side(r.balance)}
                   </Text>
                   <Text style={{ width: "10%", textAlign: "right", fontSize: 6.5, color: "#52525b" }}>
                     {r.builtBy || "-"}
@@ -1113,7 +1115,7 @@ export async function renderPartyLedgerHere(data: PartyLedgerPdfData): Promise<B
               Rs.{fmtMoney(data.totalCredit)}
             </Text>
             <Text style={{ width: "23%", textAlign: "right", color: "#171717" }}>
-              Rs.{fmtMoney(Math.abs(data.closingBalance))} {data.closingBalance >= 0 ? "Dr" : "Cr"}
+              Rs.{fmtMoney(Math.abs(data.closingBalance))} {labels.side(data.closingBalance)}
             </Text>
           </View>
           )}

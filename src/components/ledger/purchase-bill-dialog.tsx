@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import { useRouter } from "next/navigation";
 import { Camera, PackagePlus, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -114,6 +115,7 @@ export function PurchaseBillDialog({
   billPhotoEnabled?: boolean;
 }) {
   const router = useRouter();
+  const shopUnit = useShopUnit();
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
   const [billNo, setBillNo] = useState("");
   const [blocks, setBlocks] = useState<ProductBlock[]>([]);
@@ -131,7 +133,7 @@ export function PurchaseBillDialog({
   const [npColours, setNpColours] = useState("Black, Tan");
   const [npCost, setNpCost] = useState("");
   const [npSell, setNpSell] = useState("");
-  const [npHsn, setNpHsn] = useState("6403");
+  const [npHsn, setNpHsn] = useState("");
   const [npGst, setNpGst] = useState("5");
   const [npSaving, setNpSaving] = useState(false);
 
@@ -252,11 +254,11 @@ export function PurchaseBillDialog({
           const combinations = axesInput.length > 0 ? generateVariantCombinations(axesInput) : [{}];
 
           const created = await createProductWithVariantsAction({
-            modelCode: item.model_code.trim() || `ITEM-${Date.now().toString().slice(-4)}`,
+            modelCode: item.model_code.trim(),
             name: item.product_name.trim(),
             category: item.category.trim() || undefined,
-            uom: "Pair",
-            hsnCode: item.hsn_code.trim() || "6403",
+            uom: shopUnit.One,
+            hsnCode: item.hsn_code.trim() || undefined,
             gstRate: item.gst_rate,
             customFields: {},
             costPrice: item.cost_price,
@@ -392,7 +394,7 @@ export function PurchaseBillDialog({
             items.push({ variant_id: null, item_description: o.name.trim(), qty: num(o.qty), unit_cost: num(o.rate), gst_rate: 0, line_total: num(o.qty) * num(o.rate) });
           }
           if (!branchId) return void toast.error("Choose the branch that receives the goods.");
-          if (items.length === 0) return void toast.error("Type how many pairs you bought for at least one size.");
+          if (items.length === 0) return void toast.error(`Type how many ${shopUnit.many} you bought for at least one size.`);
           try {
             const res = await recordPurchaseAction({
               branchId,
@@ -571,8 +573,8 @@ export function PurchaseBillDialog({
                   <Input value={npName} onChange={(e) => setNpName(e.target.value)} placeholder="e.g. Ladies Ortho Art 305" />
                 </div>
                 <div>
-                  <Label>Model / Article Code *</Label>
-                  <Input value={npCode} onChange={(e) => setNpCode(e.target.value)} placeholder="e.g. ART-305" />
+                  <Label>Article / Item Code (optional)</Label>
+                  <Input value={npCode} onChange={(e) => setNpCode(e.target.value)} placeholder="Optional — made for you" />
                 </div>
                 <div>
                   <Label>Sizes (comma-separated)</Label>
@@ -594,7 +596,7 @@ export function PurchaseBillDialog({
                 </div>
                 <div>
                   <Label>HSN Code</Label>
-                  <Input value={npHsn} onChange={(e) => setNpHsn(e.target.value)} placeholder="6403" />
+                  <Input value={npHsn} onChange={(e) => setNpHsn(e.target.value)} placeholder="Optional" />
                 </div>
                 <div>
                   <Label>GST %</Label>
@@ -610,8 +612,8 @@ export function PurchaseBillDialog({
                   size="sm"
                   disabled={npSaving}
                   onClick={async () => {
-                    if (!npName.trim() || !npCode.trim()) {
-                      toast.error("Enter both Product Name and Model Code.");
+                    if (!npName.trim()) {
+                      toast.error("Enter the product name.");
                       return;
                     }
                     setNpSaving(true);
@@ -627,8 +629,8 @@ export function PurchaseBillDialog({
                       const res = await createProductWithVariantsAction({
                         modelCode: npCode.trim(),
                         name: npName.trim(),
-                        uom: "Pair",
-                        hsnCode: npHsn.trim() || "6403",
+                        uom: shopUnit.One,
+                        hsnCode: npHsn.trim() || undefined,
                         gstRate: num(npGst),
                         customFields: {},
                         costPrice: costNum,
@@ -707,7 +709,7 @@ export function PurchaseBillDialog({
                   </div>
                   <div className="flex items-end gap-2">
                     <div className="w-28">
-                      <Label>Cost / pair ₹</Label>
+                      <Label>Cost / {shopUnit.one} ₹</Label>
                       <Input
                         inputMode="decimal"
                         value={b.cost}
@@ -727,7 +729,7 @@ export function PurchaseBillDialog({
                 <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#ececee] p-[3px]" role="group" aria-label="How to enter quantity">
                   {([
                     ["size", "By size"],
-                    ["total", "Total pairs"],
+                    ["total", `Total ${shopUnit.many}`],
                     ["cartons", "Cartons"],
                   ] as const).map(([m, label]) => (
                     <button
@@ -749,7 +751,7 @@ export function PurchaseBillDialog({
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       {b.mode === "total" ? (
                         <div className="col-span-2 sm:col-span-1">
-                          <Label>Total pairs</Label>
+                          <Label>Total {shopUnit.many}</Label>
                           <Input inputMode="numeric" value={b.total} onChange={(e) => patch({ total: e.target.value.replace(/[^0-9]/g, "") })} placeholder="e.g. 30" />
                         </div>
                       ) : (
@@ -759,7 +761,7 @@ export function PurchaseBillDialog({
                             <Input inputMode="numeric" value={b.cartons} onChange={(e) => patch({ cartons: e.target.value.replace(/[^0-9]/g, "") })} placeholder="e.g. 5" />
                           </div>
                           <div>
-                            <Label>Pairs in 1 carton</Label>
+                            <Label>{shopUnit.Many} in 1 carton</Label>
                             <Input inputMode="numeric" value={b.perCarton} onChange={(e) => patch({ perCarton: e.target.value.replace(/[^0-9]/g, "") })} placeholder="e.g. 12" />
                           </div>
                         </>
@@ -789,7 +791,7 @@ export function PurchaseBillDialog({
                     </div>
                     {b.mode === "cartons" && num(b.cartons) > 0 && (
                       <p className="text-[12.5px] font-medium text-slate-700">
-                        {num(b.cartons)} cartons × {num(b.perCarton)} pairs = <b>{(num(b.cartons) * num(b.perCarton)).toLocaleString("en-IN")} pairs</b>
+                        {num(b.cartons)} cartons × {num(b.perCarton)} {shopUnit.many} = <b>{(num(b.cartons) * num(b.perCarton)).toLocaleString("en-IN")} {shopUnit.many}</b>
                       </p>
                     )}
                     {t.pairs > 0 && (
@@ -806,7 +808,7 @@ export function PurchaseBillDialog({
                             ))}
                         </div>
                         <button type="button" onClick={editBySize} className="cursor-pointer text-[12px] font-semibold text-sky-700 hover:underline">
-                          Change pairs size by size →
+                          Change {shopUnit.many} size by size →
                         </button>
                       </div>
                     )}
@@ -827,7 +829,7 @@ export function PurchaseBillDialog({
                     <tbody>
                       {colours.map((c) => (
                         <tr key={c || "-"} className="border-t border-slate-100">
-                          <td className="whitespace-nowrap px-2.5 py-1.5 font-medium text-slate-700">{c || "Pairs"}</td>
+                          <td className="whitespace-nowrap px-2.5 py-1.5 font-medium text-slate-700">{c || shopUnit.Many}</td>
                           {sizes.map((s) => {
                             const v = cell.get(`${c}|${s}`);
                             return (
@@ -835,7 +837,7 @@ export function PurchaseBillDialog({
                                 {v ? (
                                   <input
                                     inputMode="numeric"
-                                    aria-label={`${p.name} ${c} ${s} pairs`}
+                                    aria-label={`${p.name} ${c} ${s} ${shopUnit.many}`}
                                     value={b.qty[v.variant_id] ?? ""}
                                     onChange={(e) => setQty(v.variant_id, e.target.value)}
                                     placeholder="0"
@@ -854,7 +856,7 @@ export function PurchaseBillDialog({
                 </div>
                 )}
                 <p className="text-right text-[12.5px] text-slate-600">
-                  {t.pairs.toLocaleString("en-IN")} pairs × {money(num(b.cost))} = <span className="font-semibold text-slate-900">{money(t.amount)}</span>
+                  {t.pairs.toLocaleString("en-IN")} {shopUnit.many} × {money(num(b.cost))} = <span className="font-semibold text-slate-900">{money(t.amount)}</span>
                 </p>
               </div>
             );
@@ -896,7 +898,7 @@ export function PurchaseBillDialog({
         <div className="space-y-3 rounded-xl bg-[#171717] p-3.5 text-white">
           <div className="flex items-center justify-between text-[13px] text-white/70">
             <span>
-              {totalPairs.toLocaleString("en-IN")} pairs into stock
+              {totalPairs.toLocaleString("en-IN")} {shopUnit.many} into stock
               {namedOthers.length > 0 ? ` · ${namedOthers.length} other item${namedOthers.length > 1 ? "s" : ""}` : ""}
             </span>
             <span className="font-mono text-xl font-semibold text-white">{money(billTotal)}</span>

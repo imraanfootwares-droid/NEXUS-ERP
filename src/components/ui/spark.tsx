@@ -180,7 +180,8 @@ const RANGE_LABEL: Record<TrendPeriod, string> = {
 };
 
 function niceCeiling(value: number): number {
-  if (value <= 0) return 1;
+  // With no sales yet the axis still reads sensibly (₹250, ₹500 …) instead of ₹1, ₹1, ₹1.
+  if (value <= 0) return 1000;
   const magnitude = 10 ** Math.floor(Math.log10(value));
   const step = [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((s) => s * magnitude >= value) ?? 10;
   return step * magnitude;

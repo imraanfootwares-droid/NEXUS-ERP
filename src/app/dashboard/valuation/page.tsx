@@ -2,6 +2,7 @@ import { getBranchScope } from "@/lib/auth/active-branch";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import {
+  loadMonthlySales,
   loadPeriodProfitSummary,
   loadStockValuation,
 } from "@/lib/analytics/stock-valuation";
@@ -20,14 +21,15 @@ export default async function StockValuationPage() {
     ctx.user.role === "branch_admin" ||
     canAccess(ctx, "analytics.view_profit").allowed;
 
-  const { report, periodProfit } = await withTenantTx(
+  const { report, periodProfit, monthly } = await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
-      const [valuation, profit] = await Promise.all([
+      const [valuation, profit, months] = await Promise.all([
         loadStockValuation(client, ctx.tenant!.id, scope.ids),
         loadPeriodProfitSummary(client, ctx.tenant!.id, scope.ids),
+        loadMonthlySales(client, ctx.tenant!.id, scope.ids),
       ]);
-      return { report: valuation, periodProfit: profit };
+      return { report: valuation, periodProfit: profit, monthly: months };
     }
   );
 
@@ -42,6 +44,7 @@ export default async function StockValuationPage() {
       <StockValuationPanel
         report={report}
         periodProfit={periodProfit}
+        monthly={monthly}
         showCostAndProfit={showCostAndProfit}
       />
     </div>

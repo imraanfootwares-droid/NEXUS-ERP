@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useSyncExternalStore } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
+import { unitWords } from "@/lib/catalog/units";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { RestockDialog } from "@/components/stock/restock-dialog";
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -104,6 +107,12 @@ interface ProductGroup {
   items: VariantRowData[];
 }
 
+/** Keeps digits and one decimal point, so 2.5 kg can be typed. */
+function cleanQty(raw: string): string {
+  const [whole, ...rest] = raw.replace(/[^\d.]/g, "").split(".");
+  return rest.length ? `${whole}.${rest.join("").slice(0, 3)}` : whole;
+}
+
 export function StockHubClient({
   tenant,
   branches,
@@ -148,6 +157,16 @@ export function StockHubClient({
   suppliers?: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
+  const shopUnit = useShopUnit();
+  // Quick restock of one product; Home's "Add Stock" opens it with ?restock=<product id>.
+  const searchParams = useSearchParams();
+  const [restockId, setRestockId] = useState<string | null>(() => searchParams.get("restock"));
+  // Dialogs exist only in the browser, so one asked for in the address waits until the page is live.
+  const inBrowser = useSyncExternalStore(
+    () => () => undefined,
+    () => true,
+    () => false
+  );
   const [section, setSection] = useState<"catalog" | "alerts" | "labels" | "ledger">("catalog");
   const [viewMode, setViewMode] = useState<"cards" | "table" | "matrix">("cards");
   const [showStats, setShowStats] = useState(true);
@@ -167,6 +186,13 @@ export function StockHubClient({
   const [hsnCode, setHsnCode] = useState("6403");
   // Starts at the rate of the HSN code shown, never 0: a product saved at 0% would be billed without GST.
   const [gstRate, setGstRate] = useState(() => Number(hsnList.find((h) => h.code === "6403")?.default_gst_rate ?? 5));
+  /** HSN codes with a price rule (footwear) take their GST rate from the selling price, not from GST %. */
+  const priceRuleNote = (code: string): string | null => {
+    const rule = hsnList.find((h) => h.code === code.trim());
+    if (!rule || rule.rate_rule_type !== "price_threshold") return null;
+    const limit = Number(rule.threshold_amount ?? 2500).toLocaleString("en-IN");
+    return `Bills use HSN ${rule.code}'s rule: ${Number(rule.rate_below_threshold ?? 5)}% up to ₹${limit} a piece, ${Number(rule.rate_above_threshold ?? 18)}% above. GST % here is not used.`;
+  };
   const [costPrice, setCostPrice] = useState(0);
   const [mrp, setMrp] = useState(0);
   const [sellingPrice, setSellingPrice] = useState(0);
@@ -243,7 +269,10 @@ export function StockHubClient({
   const [drawerSaving, setDrawerSaving] = useState(false);
   const [adjTarget, setAdjTarget] = useState<VariantRowData | null>(null);
   const [adjBranch, setAdjBranch] = useState(branches[0]?.id ?? "");
-  const [adjQty, setAdjQty] = useState(0);
+  // Typed as text so kg, litres and metres can have decimals (2.5).
+  const [adjQtyText, setAdjQtyText] = useState("");
+  const adjQty = Number(adjQtyText) || 0;
+  const setAdjQty = (n: number) => setAdjQtyText(n ? String(n) : "");
   const [adjReason, setAdjReason] = useState<"opening" | "adjustment" | "stock_count">("adjustment");
 
   const openEditModal = (g: ProductGroup) => {
@@ -404,8 +433,24 @@ export function StockHubClient({
     });
   };
 
+  const restockGroup = restockId ? productGroups.find((g) => g.product_id === restockId) ?? null : null;
+
   return (
     <div className="space-y-5">
+      {inBrowser && restockGroup && canAdjust && (
+        <RestockDialog
+          open
+          onClose={() => {
+            setRestockId(null);
+            if (searchParams.get("restock")) router.replace("/dashboard/stock");
+          }}
+          productName={restockGroup.product_name}
+          uom={restockGroup.uom}
+          variants={variants.filter((v) => v.product_id === restockGroup.product_id)}
+          branches={branches}
+          initialBranchId={branchFilter !== "ALL" ? branchFilter : undefined}
+        />
+      )}
       {/* Catalox-style Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
@@ -806,6 +851,19 @@ export function StockHubClient({
                           <span>Sizes ({g.unique_variant_count})</span>
                         </button>
                       </div>
+                      {canAdjust && g.is_active && (g.status === "low_stock" || g.status === "out_of_stock") && (
+                        <div className="col-span-full px-2.5 pb-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setRestockId(g.product_id)}
+                            className={`w-full cursor-pointer rounded-lg px-2.5 py-2 text-xs font-semibold text-white ${
+                              g.status === "out_of_stock" ? "bg-rose-600 hover:bg-rose-700" : "bg-amber-600 hover:bg-amber-700"
+                            }`}
+                          >
+                            Restock
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </CardContent>
                 </Card>
@@ -912,6 +970,15 @@ export function StockHubClient({
                                   <SlidersHorizontal className="h-3 w-3" />
                                   Sizes ({g.unique_variant_count})
                                 </button>
+                                {canAdjust && g.is_active && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRestockId(g.product_id)}
+                                    className="cursor-pointer rounded-lg border border-[#e5e5e7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#171717] hover:bg-[#f4f4f5]"
+                                  >
+                                    Restock
+                                  </button>
+                                )}
                                 {canManage && g.is_active && (
                                   <>
                                     <button
@@ -1262,7 +1329,7 @@ export function StockHubClient({
                                 ? sign * Math.max(1, Number(adjCartons || 0)) * Math.max(1, Number(adjPack || 20))
                                 : sign * Math.abs(Number(adjQty || 0));
                             if (!computedQty) {
-                              toast.error("Enter how many pairs or cartons.");
+                              toast.error(`Enter how many ${unitWords(v.uom).many} or cartons.`);
                               return;
                             }
                             setDrawerSaving(true);
@@ -1330,7 +1397,7 @@ export function StockHubClient({
                                   adjMode === "pairs" ? "bg-white text-[#171717] shadow-2xs" : "text-[#55555b]"
                                 }`}
                               >
-                                Pairs
+                                {unitWords(v.uom).Many}
                               </button>
                               <button
                                 type="button"
@@ -1347,13 +1414,13 @@ export function StockHubClient({
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                             {adjMode === "pairs" ? (
                               <div>
-                                <Label>{adjDirection === "remove" ? "Pairs to deduct" : "Pairs to add"}</Label>
+                                <Label>{`${unitWords(v.uom).Many} to ${adjDirection === "remove" ? "deduct" : "add"}`}</Label>
                                 <Input
                                   type="text"
                                   inputMode="numeric"
-                                  value={adjQty ? String(Math.abs(adjQty)) : ""}
+                                  value={adjQtyText}
                                   placeholder="e.g. 50"
-                                  onChange={(e) => setAdjQty(Number(e.target.value.replace(/\D/g, "")) || 0)}
+                                  onChange={(e) => setAdjQtyText(cleanQty(e.target.value))}
                                   required
                                 />
                               </div>
@@ -1424,7 +1491,7 @@ export function StockHubClient({
         open={addOpen}
         onClose={() => setAddOpen(false)}
         title="Add New Product"
-        subtitle="Enter product name, stock quantity (pairs or cartons), price and sizes."
+        subtitle={`Enter product name, stock quantity (${unitWords(uom).many} or cartons), price and sizes. Only the name is needed.`}
         maxWidth="max-w-3xl"
       >
         <Form
@@ -1497,6 +1564,8 @@ export function StockHubClient({
             );
             setModelCode(""); setProdName(""); setCategory(""); setBrand(""); setSupplierId("");
             setOpeningQty(""); setSelectedAxisVals({}); setCfValues({});
+            // The next product starts with empty prices, so one product's price is never saved on another.
+            setCostPrice(0); setMrp(0); setSellingPrice(0); setWholesalePrice(0);
             setCustomCategoryMode(false); setShowAdvancedProd(false);
             setAddOpen(false);
             router.refresh();
@@ -1530,12 +1599,11 @@ export function StockHubClient({
               />
             </div>
             <div>
-              <Label>Model / Article Code *</Label>
+              <Label>Article / Item Code (optional)</Label>
               <Input
                 value={modelCode}
                 onChange={(e) => setModelCode(e.target.value.toUpperCase())}
-                placeholder="e.g. DON-6X9"
-                required
+                placeholder="Blank = made for you"
               />
             </div>
             <div>
@@ -1612,7 +1680,7 @@ export function StockHubClient({
               <div>
                 <p className="text-sm font-semibold text-slate-900">Stock Quantity</p>
                 <p className="text-xs text-slate-600">
-                  Enter how many pairs/pieces or cartons/boxes you have right now.
+                  Enter how many {unitWords(uom).many} or cartons / boxes you have right now.
                 </p>
               </div>
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
@@ -1623,7 +1691,7 @@ export function StockHubClient({
                     openingMode === "pairs" ? "bg-[#171717] text-white" : "text-slate-600"
                   }`}
                 >
-                  Pairs / Pieces
+                  {unitWords(uom).Many}
                 </button>
                 <button
                   type="button"
@@ -1639,18 +1707,18 @@ export function StockHubClient({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <Label>{openingMode === "cartons" ? "How many Cartons / Boxes?" : `How many ${uom}s?`}</Label>
+                <Label>{openingMode === "cartons" ? "How many Cartons / Boxes?" : `How many ${unitWords(uom).many}?`}</Label>
                 <Input
                   type="text"
                   inputMode="numeric"
                   value={openingQty}
-                  onChange={(e) => setOpeningQty(e.target.value.replace(/\D/g, ""))}
+                  onChange={(e) => setOpeningQty(cleanQty(e.target.value))}
                   placeholder={openingMode === "cartons" ? "e.g. 20" : "e.g. 100"}
                 />
               </div>
               {openingMode === "cartons" ? (
                 <div>
-                  <Label>Pieces in 1 Carton / Box</Label>
+                  <Label>{unitWords(uom).Many} in 1 carton / box</Label>
                   <Input
                     type="text"
                     inputMode="numeric"
@@ -1680,8 +1748,8 @@ export function StockHubClient({
                 {openingMode === "cartons"
                   ? `Total stock to add: ${openingQty} cartons × ${piecesPerCarton || 20} pcs = ${(
                       Number(openingQty) * Math.max(1, Number(piecesPerCarton || 20))
-                    ).toLocaleString("en-IN")} ${uom}s`
-                  : `Total stock to add: ${Number(openingQty).toLocaleString("en-IN")} ${uom}s`}
+                    ).toLocaleString("en-IN")} ${unitWords(uom).many}`
+                  : `Total stock to add: ${Number(openingQty).toLocaleString("en-IN")} ${unitWords(uom).many}`}
               </p>
             )}
           </div>
@@ -1711,6 +1779,7 @@ export function StockHubClient({
               <Input type="number" value={gstRate} onChange={(e) => setGstRate(Number(e.target.value))} />
             </div>
           </div>
+          {priceRuleNote(hsnCode) && <p className="-mt-2 text-[11px] text-amber-700">{priceRuleNote(hsnCode)}</p>}
 
           {/* 4. Sizes, Colours & Options — Dynamic per selected Category */}
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
@@ -1996,7 +2065,7 @@ export function StockHubClient({
                 <Input value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="e.g. Men's Footwear, Baby Footwear" />
               </div>
               <div>
-                <Label>Pairs / Box</Label>
+                <Label>{shopUnit.Many} / Box</Label>
                 <Input type="text" inputMode="numeric" value={newCatPack} onChange={(e) => setNewCatPack(e.target.value.replace(/\D/g, ""))} placeholder="20" />
               </div>
             </div>
@@ -2107,7 +2176,7 @@ export function StockHubClient({
           className="space-y-3"
         >
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div><Label>Model Code *</Label><Input value={editCode} onChange={(e) => setEditCode(e.target.value.toUpperCase())} required /></div>
+            <div><Label>Article / Item Code</Label><Input value={editCode} onChange={(e) => setEditCode(e.target.value.toUpperCase())} placeholder="Blank = keep current code" /></div>
             <div className="sm:col-span-2"><Label>Product Name *</Label><Input value={editName} onChange={(e) => setEditName(e.target.value)} required /></div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2121,6 +2190,7 @@ export function StockHubClient({
             </div>
             <div><Label>GST %</Label><Input type="number" value={editGst} onChange={(e) => setEditGst(Number(e.target.value))} /></div>
           </div>
+          {priceRuleNote(editHsn) && <p className="text-[11px] text-amber-700">{priceRuleNote(editHsn)}</p>}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div>
               <Label>HSN Code</Label>
@@ -2245,7 +2315,7 @@ export function StockHubClient({
                 ? sign * Math.max(1, Number(adjCartons || 0)) * Math.max(1, Number(adjPack || 20))
                 : sign * Math.abs(Number(adjQty || 0));
             if (!computedQty) {
-              toast.error("Please enter how many pairs or cartons.");
+              toast.error(`Please enter how many ${unitWords(adjTarget.uom).many} or cartons.`);
               return;
             }
             try {
@@ -2257,7 +2327,7 @@ export function StockHubClient({
                 notes:
                   adjMode === "cartons"
                     ? `${adjDirection === "remove" ? "Deducted" : "Added"} ${adjCartons} cartons × ${adjPack} pcs`
-                    : `${adjDirection === "remove" ? "Deducted" : "Added"} ${Math.abs(computedQty)} pairs`,
+                    : `${adjDirection === "remove" ? "Deducted" : "Added"} ${Math.abs(computedQty)} ${unitWords(adjTarget.uom).many}`,
               });
               toast.success(
                 adjDirection === "remove"
@@ -2311,7 +2381,7 @@ export function StockHubClient({
                   adjMode === "pairs" ? "bg-white text-[#171717] shadow-2xs" : "text-[#55555b]"
                 }`}
               >
-                Pairs / Pieces
+                {unitWords(adjTarget?.uom).Many}
               </button>
               <button
                 type="button"
@@ -2335,13 +2405,13 @@ export function StockHubClient({
           {adjMode === "pairs" ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <Label>{adjDirection === "remove" ? "Pairs to deduct" : "Pairs to add"}</Label>
+                <Label>{`${unitWords(adjTarget?.uom).Many} to ${adjDirection === "remove" ? "deduct" : "add"}`}</Label>
                 <Input
                   type="text"
                   inputMode="numeric"
-                  value={adjQty ? String(Math.abs(adjQty)) : ""}
+                  value={adjQtyText}
                   placeholder="e.g. 50"
-                  onChange={(e) => setAdjQty(Number(e.target.value.replace(/\D/g, "")) || 0)}
+                  onChange={(e) => setAdjQtyText(cleanQty(e.target.value))}
                   required
                 />
               </div>
@@ -2384,7 +2454,7 @@ export function StockHubClient({
               </div>
               <p className={`text-xs font-semibold ${adjDirection === "remove" ? "text-rose-700" : "text-emerald-700"}`}>
                 Total to {adjDirection === "remove" ? "deduct" : "add"}:{" "}
-                {(Number(adjCartons || 0) * Math.max(1, Number(adjPack || 20))).toLocaleString("en-IN")} pairs
+                {(Number(adjCartons || 0) * Math.max(1, Number(adjPack || 20))).toLocaleString("en-IN")} {unitWords(adjTarget?.uom).many}
               </p>
               <div>
                 <Label>Reason</Label>

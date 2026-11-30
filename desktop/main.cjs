@@ -209,22 +209,49 @@ async function startEmbeddedPostgres(dataDir) {
     }
   }
 
-  const pgPort = await getFreePort(54329);
+  let pgPort = await getFreePort(54329);
 
-  try {
-    // CRITICAL on Windows: stdio MUST be "ignore" so execFileSync doesn't hang waiting on postgres.exe's inherited pipes
+  // CRITICAL on Windows: stdio MUST be "ignore" so execFileSync doesn't hang waiting on postgres.exe's inherited pipes
+  const startCluster = () =>
     execFileSync(
       pgCtlExe,
       ["-D", pgDataDir, "-l", pgLog, "-o", `-p ${pgPort} -h 127.0.0.1`, "-w", "start"],
       { windowsHide: true, stdio: "ignore" }
     );
-  } catch {
-    // Cluster failed to start -> quarantine corrupted pgdata without deleting it, rebuild cleanly
+
+  // A database that is still closing after an update or a crash can refuse to start for a
+  // few seconds. It is tried again before anything is treated as damaged.
+  let started = false;
+  for (let attempt = 1; attempt <= 4 && !started; attempt++) {
+    try {
+      startCluster();
+      started = true;
+    } catch {
+      if (attempt === 4) break;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+      const pidFile = path.join(pgDataDir, "postmaster.pid");
+      try {
+        execFileSync(pgCtlExe, ["-D", pgDataDir, "status"], { windowsHide: true, stdio: "ignore" });
+        execFileSync(pgCtlExe, ["-D", pgDataDir, "-m", "fast", "stop"], { windowsHide: true, stdio: "ignore" });
+      } catch {
+        try { fs.unlinkSync(pidFile); } catch {}
+      }
+      pgPort = await getFreePort(54329);
+    }
+  }
+
+  if (!started) {
+    // Still failing: keep the old data aside untouched and start a fresh database, which the
+    // newest backup then fills. The shop's data folder is never deleted.
     const quarantine = path.join(dataDir, `pgdata.corrupt.${Date.now()}`);
     try {
       fs.renameSync(pgDataDir, quarantine);
-    } catch {
-      fs.rmSync(pgDataDir, { recursive: true, force: true });
+    } catch (err) {
+      throw new Error(
+        `The shop's database could not be opened, and its folder could not be moved aside safely ` +
+          `(${err instanceof Error ? err.message : String(err)}). Nothing was deleted. Restart the PC and open ` +
+          `Nexus ERP again. If it still fails, contact support with the file ${pgLog}.`
+      );
     }
     initFreshCluster(initdbExe, pgDataDir);
     execFileSync(
@@ -248,6 +275,7 @@ async function startEmbeddedPostgres(dataDir) {
 
   const dbUrl = `postgres://postgres@127.0.0.1:${pgPort}/nexuserp`;
   await applyMigrations(dbUrl);
+  await markShopAsWindowsApp(dbUrl);
   return { dbUrl, recoveredFromCorruption };
 }
 
@@ -295,6 +323,19 @@ async function applyMigrations(databaseUrl) {
     }
   } finally {
     client.release();
+    await pool.end();
+  }
+}
+
+/**
+ * Shops set up before version 1.6.0 were saved as web app shops. The web app's yearly
+ * bill limit would then stop billing on this PC, so the shop here is always a Windows app shop.
+ */
+async function markShopAsWindowsApp(databaseUrl) {
+  const pool = new Pool({ connectionString: databaseUrl, ssl: false });
+  try {
+    await pool.query("UPDATE public.tenants SET app_channel = 'desktop' WHERE app_channel <> 'desktop'");
+  } finally {
     await pool.end();
   }
 }

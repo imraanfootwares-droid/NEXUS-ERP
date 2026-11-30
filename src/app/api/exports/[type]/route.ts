@@ -28,6 +28,15 @@ export async function GET(
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Forbidden" }, { status: 403 });
   }
+  // The Stock Value export has product photos in its PDF and Excel; this list shares it.
+  const askedFormat = request.nextUrl.searchParams.get("format") || "xlsx";
+  if (type === "stock_valuation" && (askedFormat === "pdf" || askedFormat === "xlsx")) {
+    // A relative address: the server's own idea of its host name can differ from the browser's.
+    return new NextResponse(null, {
+      status: 307,
+      headers: { Location: `/api/exports/stock-valuation?format=${askedFormat}` },
+    });
+  }
   const from = request.nextUrl.searchParams.get("from") || "2000-01-01";
   const to = request.nextUrl.searchParams.get("to") || "2099-12-31";
   const format = request.nextUrl.searchParams.get("format") || "xlsx";
@@ -37,7 +46,7 @@ export async function GET(
     async (client) => {
       if (type === "sales_register" || type === "gstr1") {
         const res = await client.query(
-          `SELECT i.invoice_number, i.invoice_type, (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+          `SELECT i.invoice_number, i.invoice_type, to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS invoice_date,
                   i.customer_snapshot->>'name' AS customer_name,
                   i.customer_snapshot->>'gstin' AS customer_gstin,
                   i.supply_type,
@@ -63,7 +72,7 @@ export async function GET(
         const res = await client.query(
           `SELECT po.bill_number, s.name AS supplier_name, s.gstin AS supplier_gstin, po.purchase_type,
                   po.total_amount, po.itc_cgst, po.itc_sgst, po.itc_igst, po.paid_amount,
-                  (po.created_at AT TIME ZONE 'Asia/Kolkata')::date AS bill_date
+                  to_char(po.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS bill_date
            FROM public.purchase_orders po
            JOIN public.suppliers s ON s.id = po.supplier_id
            WHERE po.tenant_id = $1
@@ -111,7 +120,7 @@ export async function GET(
         const [invRes, trRes] = await Promise.all([
           client.query(
             `SELECT i.invoice_number AS doc_no, 'INV' AS doc_type,
-                    (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS doc_date,
+                    to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS doc_date,
                     b.gstin AS from_gstin, b.state_code AS from_state,
                     i.customer_snapshot->>'name' AS to_name,
                     i.customer_snapshot->>'gstin' AS to_gstin,
@@ -128,7 +137,7 @@ export async function GET(
           client.query(
             `SELECT st.doc_number AS doc_no,
                     CASE WHEN st.doc_type = 'branch_transfer_invoice' THEN 'INV' ELSE 'CHL' END AS doc_type,
-                    (st.created_at AT TIME ZONE 'Asia/Kolkata')::date AS doc_date,
+                    to_char(st.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS doc_date,
                     fb.gstin AS from_gstin, fb.state_code AS from_state,
                     tb.name AS to_name, tb.gstin AS to_gstin, tb.state_code AS to_state,
                     st.transfer_value AS taxable_amount, 0 AS cgst_amount, 0 AS sgst_amount,
@@ -150,7 +159,7 @@ export async function GET(
       if (type === "irp_json") {
         const res = await client.query(
           `SELECT i.invoice_number, i.invoice_type,
-                  (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+                  to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS invoice_date,
                   b.gstin AS seller_gstin, b.name AS seller_name, b.state_code AS seller_state,
                   i.customer_snapshot->>'name' AS buyer_name,
                   i.customer_snapshot->>'gstin' AS buyer_gstin,

@@ -4,6 +4,8 @@ import { AccessBlockedScreen } from "@/components/access/access-blocked-screen";
 import { WindowsAppOnlyScreen } from "@/components/access/windows-app-only-screen";
 import { MustChangePasswordModal } from "@/components/auth/must-change-password-modal";
 import { ErpShell } from "@/components/erp/erp-shell";
+import { ShopUnitProvider } from "@/components/providers/shop-unit";
+import { VERTICAL_PRESETS } from "@/lib/catalog/verticals";
 import { DesktopUpdateBanner } from "@/components/licensing/desktop-update-banner";
 import { LicenseBanner } from "@/components/licensing/license-banner";
 import { LicenseLockScreen } from "@/components/licensing/license-lock-screen";
@@ -105,7 +107,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
         initialBranchId={scope.activeId}
         desktop={desktop}
       >
-        {children}
+        <ShopUnitProvider uom={VERTICAL_PRESETS[ctx.tenant.vertical_key as keyof typeof VERTICAL_PRESETS]?.defaultUom ?? "Piece"}>
+          {children}
+        </ShopUnitProvider>
       </ErpShell>
     </>
   );

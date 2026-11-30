@@ -113,7 +113,12 @@ export async function linkWithCloud(identifier: string, password: string): Promi
 /** Publishes, checks or removes this shop's online catalogue on the website. */
 export async function onlineCatalogueCloud<T>(body: Record<string, unknown>): Promise<T> {
   const link = readCloudLink();
-  if (!link) throw new CloudRequestError("Sign in once with internet to connect this PC.", true);
+  if (!link) {
+    throw new CloudRequestError(
+      "This PC is not linked to a website account yet. Sign out, then sign in once as the owner while the internet is on.",
+      true
+    );
+  }
   return callCloud<T>("catalogue", { ...body, ...machineFields(), deviceToken: link.deviceToken });
 }
 

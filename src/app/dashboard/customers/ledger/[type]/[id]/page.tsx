@@ -114,6 +114,7 @@ export default async function PartyLedgerPage({
       ledgerConfig={ledgerConfig}
       canEdit={canEdit}
       canUseHistory={canUseHistory}
+      hasTrash={Boolean(ctx.enabledFeatures.trash_bin)}
       actions={
         details ? (
           <PartyActionsBar

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { isValidGstin } from "@/lib/gst/gstin";
 import { VERTICAL_PRESETS } from "@/lib/catalog/verticals";
 import { INDIAN_STATES, PERMISSION_DEFINITIONS, type FeatureKey, type TierKey } from "@/lib/constants/saas";
 import type { AppChannel } from "@/lib/platform/customer-state";
@@ -97,13 +98,17 @@ export async function provisionSignupWorkspace(
 
   // The state decides CGST+SGST or IGST. A GST number starts with it; otherwise Tamil
   // Nadu, the same default as everywhere else. It can be changed in Shops & Team.
-  const fromGstin = input.gstin?.trim().slice(0, 2) ?? "";
+  // The sign-up box also takes a PAN or registration number; only a GSTIN is printed as one.
+  const typed = input.gstin?.trim().toUpperCase() ?? "";
+  const gstin = isValidGstin(typed) ? typed : null;
+  const fromGstin = gstin?.slice(0, 2) ?? "";
   const stateCode = fromGstin in INDIAN_STATES ? fromGstin : "33";
   const bRes = await client.query<{ id: string }>(
-    `INSERT INTO public.branches (tenant_id, name, code, type, state_code, gstin, is_default)
-     VALUES ($1, 'Main Branch', 'MAIN', 'retail', $2, $3, true)
+    // The address and phone given at sign-up go on the first bills, which must show the seller's address.
+    `INSERT INTO public.branches (tenant_id, name, code, type, state_code, gstin, address, phone, is_default)
+     VALUES ($1, 'Main Branch', 'MAIN', 'retail', $2, $3, $4, $5, true)
      RETURNING id`,
-    [tenantId, stateCode, input.gstin?.trim().toUpperCase() || null]
+    [tenantId, stateCode, gstin, input.address?.trim() || null, input.phone?.trim() || null]
   );
 
   const pRes = await client.query<{ id: string }>(

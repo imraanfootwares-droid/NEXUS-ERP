@@ -25,6 +25,11 @@ describe("Dynamic Bulk Stock Import Parser", () => {
           gst_rate: 5,
         },
         {
+          model_code: "imr-103",
+          name: "",
+          gst_rate: 5,
+        },
+        {
           model_code: "imr-102",
           name: "Bad Tax",
           gst_rate: 55,
@@ -35,7 +40,9 @@ describe("Dynamic Bulk Stock Import Parser", () => {
       "Pair"
     );
 
-    expect(res.validRows).toHaveLength(1);
+    // A blank code is made from the name; a row without a name is refused.
+    expect(res.validRows).toHaveLength(2);
+    expect(res.validRows[1].model_code).toBe("MISSING-CODE");
     expect(res.validRows[0].sku).toBe("IMR-101-UK8-TAN");
     expect(res.validRows[0].attributes).toEqual({ Size: "UK 8", Colour: "Tan" });
     expect(res.validRows[0].custom_fields).toEqual({ upper_material: "Leather" });

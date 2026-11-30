@@ -160,7 +160,7 @@ export function OnlineCataloguePanel({ tenant, products }: { tenant: TenantRow; 
   return (
     <div className="space-y-4">
       {problem ? (
-        <Alert variant="warning" title="Could not reach the website">
+        <Alert variant="warning" title="Not connected to the website">
           {problem}
         </Alert>
       ) : null}

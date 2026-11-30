@@ -856,11 +856,20 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
 
     it("exports every report as Excel, CSV and (where offered) JSON, with the right rows", async () => {
       const route = await import("@/app/api/exports/[type]/route");
+      const valuation = await import("@/app/api/exports/stock-valuation/route");
       const XLSX = await import("xlsx");
+      // The Stock Valuation PDF and Excel are the Stock Value export, which has the product photos.
+      const open = async (type: string, format: string) => {
+        const res = await call(route.GET as any, request(`/api/exports/${type}?${range}&format=${format}`), params({ type }));
+        if (res.status !== 307) return res;
+        const to = new URL(res.headers.get("location")!, BASE);
+        expect(to.pathname, `${type} ${format}`).toBe("/api/exports/stock-valuation");
+        return call(valuation.GET as any, request(`${to.pathname}${to.search}`));
+      };
       const salesBills = await num("SELECT COUNT(*) FROM invoices WHERE status <> 'draft'");
       for (const type of ["sales_register", "gstr1", "purchase_register", "hsn_summary", "stock_valuation"]) {
         for (const format of ["xlsx", "csv"]) {
-          const res = await call(route.GET as any, request(`/api/exports/${type}?${range}&format=${format}`), params({ type }));
+          const res = await open(type, format);
           expect(res.status, `${type} ${format}`).toBe(200);
           const buf = Buffer.from(await res.arrayBuffer());
           const book = XLSX.read(format === "csv" ? buf.toString("utf8") : buf, { type: format === "csv" ? "string" : "buffer" });
@@ -871,7 +880,7 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
         }
       }
       for (const type of ["sales_register", "gstr1", "purchase_register", "hsn_summary", "stock_valuation"]) {
-        const res = await call(route.GET as any, request(`/api/exports/${type}?${range}&format=pdf`), params({ type }));
+        const res = await open(type, "pdf");
         expect(res.status, `${type} pdf`).toBe(200);
         expect(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString(), type).toBe("%PDF");
       }
@@ -1018,6 +1027,20 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       const valuation = await import("@/app/api/exports/stock-valuation/route");
       expect(await pictures(await call(valuation.GET as any, request("/api/exports/stock-valuation?format=pdf"))), "stock value").toBeGreaterThan(0);
       expect(await sf.listPhotosToPrepareAction(), "nothing to convert in the Windows app").toEqual([]);
+
+      // Excel files hold the photos too: the Stock Value sheet and the Products sheet of the full download.
+      const { unzipSync } = await import("fflate");
+      const excelPictures = async (res: Response) => {
+        expect(res.status).toBe(200);
+        const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+        return Object.keys(files).filter((f) => f.startsWith("xl/media/")).length;
+      };
+      expect(
+        await excelPictures(await call(valuation.GET as any, request("/api/exports/stock-valuation?format=xlsx"))),
+        "stock value Excel"
+      ).toBeGreaterThan(0);
+      const everything = await import("@/app/api/exports/all/route");
+      expect(await excelPictures(await call(everything.GET as any, request("/api/exports/all?format=xlsx"))), "full data Excel").toBeGreaterThan(0);
     });
 
     it("keeps a picture that another product still shows", async () => {
@@ -1483,6 +1506,8 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       // Exactly how version 1.4 read the database.
       const tables: Record<string, any[]> = {};
       for (const table of RESTORE_TABLE_ORDER) tables[table] = await all(`SELECT * FROM public.${table}`);
+      // Versions before 1.6.0 saved every shop as a web app shop.
+      for (const t of tables.tenants) t.app_channel = "web";
       const dates = () =>
         all("SELECT 'e' AS k, id::text, expense_date::text AS d FROM expenses UNION ALL SELECT 'c', id::text, close_date::text FROM day_closes ORDER BY 1, 2");
       const before = await dates();
@@ -1494,6 +1519,10 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
       const restored = await post(old);
       expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true });
       expect(await dates()).toEqual(before);
+      expect(
+        await all("SELECT DISTINCT app_channel FROM tenants"),
+        "the web app's bill limit must not stop billing on this PC"
+      ).toEqual([{ app_channel: "desktop" }]);
     }, 120_000);
   });
 
@@ -2004,5 +2033,70 @@ describe.skipIf(!enabled).sequential("Windows app — every feature", () => {
         await shopSet("app_channel = 'desktop', max_bills_per_year = NULL");
       }
     }, 60_000);
+  });
+
+  describe("lenient products and quick restock", () => {
+    it("makes a code when none is typed, keeps it on edit, and restocks every size at once", async () => {
+      await applyLicence();
+      const inv = await import("@/actions/inventory");
+      const base = {
+        category: "Sandals", uom: "PAIR", hsnCode: "6403", gstRate: 5, customFields: {},
+        costPrice: 100, mrp: 300, sellingPrice: 250, wholesalePrice: 200, lowStockThreshold: 2,
+      };
+      const first = await inv.createProductWithVariantsAction({ ...base, modelCode: "", name: "Green Sandal", combinations: [{ size: "6" }, { size: "7" }] });
+      const second = await inv.createProductWithVariantsAction({ ...base, modelCode: "  ", name: "Grey Slider", combinations: [{}] });
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+      expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
+      const code = async (id: string) => (await one("SELECT model_code FROM products WHERE id = $1", [id])).model_code as string;
+      const c1 = await code((first as any).productId);
+      const c2 = await code((second as any).productId);
+      expect(c1).toMatch(/^GS-\d{4}$/);
+      expect(c2).toMatch(/^GS-\d{4}$/);
+      expect(c2, "the next free number").not.toBe(c1);
+      expect(await inv.createProductWithVariantsAction({ ...base, modelCode: "", name: "", combinations: [{}] })).toMatchObject({ ok: false });
+
+      const edit = await inv.updateProductAction({ productId: (first as any).productId, modelCode: "", name: "Green Sandal Plus", uom: "PAIR", gstRate: 5 });
+      expect(edit, JSON.stringify(edit)).toMatchObject({ ok: true });
+      expect(await code((first as any).productId), "a blank code on edit keeps the old one").toBe(c1);
+
+      const sizes = (first as any).variants.map((v: any) => v.variant_id) as string[];
+      const before = await Promise.all(sizes.map((v) => stock(v)));
+      const done = await inv.restockAction({ branchId: state.branch, lines: [{ variantId: sizes[0], qty: 12 }, { variantId: sizes[1], qty: 2.5 }, { variantId: sizes[1], qty: 0 }] });
+      expect(done, JSON.stringify(done)).toMatchObject({ ok: true, added: 14.5 });
+      expect(await stock(sizes[0])).toBe(before[0] + 12);
+      expect(await stock(sizes[1])).toBe(before[1] + 2.5);
+      expect(await inv.restockAction({ branchId: state.branch, lines: [{ variantId: sizes[0], qty: 0 }] })).toMatchObject({ ok: false });
+    });
+
+    it("saves the IMEI, batch and expiry typed on a bill line and prints them", async () => {
+      const billing = await import("@/actions/billing");
+      const payload = await bill([{ v: state.v7, qty: 1 }]);
+      (payload.items as any[])[0].product_name += " — IMEI/S.No: 356789012345678, Batch B24, Exp 2027-03";
+      const saved = await billing.saveBillAction(payload);
+      expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+      const preview = await billing.getInvoicePreviewAction((saved as any).id);
+      expect(JSON.stringify(preview)).toContain("IMEI/S.No: 356789012345678, Batch B24, Exp 2027-03");
+    });
+  });
+
+  describe("profit on the Stock Value page", () => {
+    it("shows sales with GST but works out profit without it", async () => {
+      const { loadPeriodProfitSummary } = await import("@/lib/analytics/stock-valuation");
+      const { withTenantTx } = await import("@/lib/db");
+      const branches = (await all("SELECT id FROM branches WHERE tenant_id = $1", [state.tenant])).map((b) => b.id);
+      const summary = await withTenantTx({ tenantId: state.tenant, isPlatformAdmin: false }, (c) =>
+        loadPeriodProfitSummary(c, state.tenant, branches)
+      );
+      const gst = await num(
+        `SELECT COALESCE(SUM(CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END * (ii.cgst + ii.sgst + ii.igst)), 0)
+         FROM invoices i JOIN invoice_items ii ON ii.invoice_id = i.id
+         WHERE i.tenant_id = $1 AND i.status NOT IN ('draft', 'cancelled') AND i.invoice_type IN ('sale', 'return_credit_note')`,
+        [state.tenant]
+      );
+      const all_ = summary["All Time"];
+      expect(gst, "the test shop has GST bills").toBeGreaterThan(0);
+      // Bills round their totals, so a few paise may differ.
+      expect(all_.revenue - all_.cost - all_.profit, "GST is not profit").toBeCloseTo(gst, 0);
+    });
   });
 });

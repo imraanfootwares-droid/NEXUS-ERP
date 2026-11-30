@@ -70,11 +70,11 @@ export async function loadPeriodProfitSummary(
 ): Promise<PeriodProfitSummary> {
   // Single-pass FILTER aggregation instead of 5 separate UNION ALL scans over the sales CTE
   const res = await client.query<{
-    today_rev: string; today_cogs: string; today_bills: string; today_qty: string;
-    week_rev: string; week_cogs: string; week_bills: string; week_qty: string;
-    month_rev: string; month_cogs: string; month_bills: string; month_qty: string;
-    year_rev: string; year_cogs: string; year_bills: string; year_qty: string;
-    all_rev: string; all_cogs: string; all_bills: string; all_qty: string;
+    today_rev: string; today_net: string; today_cogs: string; today_bills: string; today_qty: string;
+    week_rev: string; week_net: string; week_cogs: string; week_bills: string; week_qty: string;
+    month_rev: string; month_net: string; month_cogs: string; month_bills: string; month_qty: string;
+    year_rev: string; year_net: string; year_cogs: string; year_bills: string; year_qty: string;
+    all_rev: string; all_net: string; all_cogs: string; all_bills: string; all_qty: string;
   }>(
     `WITH sales AS (
        SELECT
@@ -83,6 +83,9 @@ export async function loadPeriodProfitSummary(
          (i.created_at AT TIME ZONE 'Asia/Kolkata')::date AS sale_date,
          CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
            * COALESCE(SUM(ii.line_total), 0) AS rev,
+         -- Profit is worked out without GST: the tax collected belongs to the government.
+         CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
+           * COALESCE(SUM(ii.taxable_value), 0) AS net,
          CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
            * COALESCE(SUM(ii.qty * COALESCE(NULLIF(ii.cost_price_snapshot, 0), NULLIF(pv.avg_cost, 0), NULLIF(pv.cost_price, 0), 0)), 0) AS cogs,
          CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END
@@ -93,7 +96,7 @@ export async function loadPeriodProfitSummary(
        WHERE i.tenant_id = $1
          AND i.branch_id = ANY($2::uuid[])
          AND i.status NOT IN ('draft', 'cancelled')
-         AND i.invoice_type IN ('sale', 'return_credit_note')
+         AND i.invoice_type IN ('sale', 'estimate_bill_of_supply', 'return_credit_note')
        GROUP BY i.id, i.invoice_type, (i.created_at AT TIME ZONE 'Asia/Kolkata')::date
      ),
      now_ist AS (
@@ -102,54 +105,112 @@ export async function loadPeriodProfitSummary(
      SELECT
        COALESCE(SUM(rev) FILTER (WHERE sale_date = today), 0)::text AS today_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date = today), 0)::text AS today_cogs,
-       COUNT(*) FILTER (WHERE sale_date = today AND invoice_type = 'sale')::text AS today_bills,
+       COALESCE(SUM(net) FILTER (WHERE sale_date = today), 0)::text AS today_net,
+       COUNT(*) FILTER (WHERE sale_date = today AND invoice_type <> 'return_credit_note')::text AS today_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date = today), 0)::text AS today_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= today - 6 AND invoice_type = 'sale')::text AS week_bills,
+       COALESCE(SUM(net) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_net,
+       COUNT(*) FILTER (WHERE sale_date >= today - 6 AND invoice_type <> 'return_credit_note')::text AS week_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= today - 6), 0)::text AS week_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= date_trunc('month', today)::date AND invoice_type = 'sale')::text AS month_bills,
+       COALESCE(SUM(net) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_net,
+       COUNT(*) FILTER (WHERE sale_date >= date_trunc('month', today)::date AND invoice_type <> 'return_credit_note')::text AS month_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= date_trunc('month', today)::date), 0)::text AS month_qty,
 
        COALESCE(SUM(rev) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_rev,
        COALESCE(SUM(cogs) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_cogs,
-       COUNT(*) FILTER (WHERE sale_date >= date_trunc('year', today)::date AND invoice_type = 'sale')::text AS year_bills,
+       COALESCE(SUM(net) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_net,
+       COUNT(*) FILTER (WHERE sale_date >= date_trunc('year', today)::date AND invoice_type <> 'return_credit_note')::text AS year_bills,
        COALESCE(SUM(qty) FILTER (WHERE sale_date >= date_trunc('year', today)::date), 0)::text AS year_qty,
 
        COALESCE(SUM(rev), 0)::text AS all_rev,
        COALESCE(SUM(cogs), 0)::text AS all_cogs,
-       COUNT(*) FILTER (WHERE invoice_type = 'sale')::text AS all_bills,
+       COALESCE(SUM(net), 0)::text AS all_net,
+       COUNT(*) FILTER (WHERE invoice_type <> 'return_credit_note')::text AS all_bills,
        COALESCE(SUM(qty), 0)::text AS all_qty
      FROM sales, now_ist`,
     [tenantId, branchIds]
   );
 
   const row = res.rows[0];
-  const build = (revStr?: string, costStr?: string, billsStr?: string, qtyStr?: string): PeriodProfitMetric => {
+  const build = (revStr?: string, netStr?: string, costStr?: string, billsStr?: string, qtyStr?: string): PeriodProfitMetric => {
     const revenue = Number(revStr || 0);
+    const net = Number(netStr || 0);
     const cost = Number(costStr || 0);
-    const profit = revenue - cost;
+    const profit = Math.round((net - cost) * 100) / 100;
     return {
       revenue,
       cost,
       profit,
-      marginPct: revenue > 0 ? (profit / revenue) * 100 : 0,
+      marginPct: net > 0 ? (profit / net) * 100 : 0,
       bills: Number(billsStr || 0),
       unitsSold: Number(qtyStr || 0),
     };
   };
 
   return {
-    Today: build(row?.today_rev, row?.today_cogs, row?.today_bills, row?.today_qty),
-    "This Week": build(row?.week_rev, row?.week_cogs, row?.week_bills, row?.week_qty),
-    "This Month": build(row?.month_rev, row?.month_cogs, row?.month_bills, row?.month_qty),
-    "This Year": build(row?.year_rev, row?.year_cogs, row?.year_bills, row?.year_qty),
-    "All Time": build(row?.all_rev, row?.all_cogs, row?.all_bills, row?.all_qty),
+    Today: build(row?.today_rev, row?.today_net, row?.today_cogs, row?.today_bills, row?.today_qty),
+    "This Week": build(row?.week_rev, row?.week_net, row?.week_cogs, row?.week_bills, row?.week_qty),
+    "This Month": build(row?.month_rev, row?.month_net, row?.month_cogs, row?.month_bills, row?.month_qty),
+    "This Year": build(row?.year_rev, row?.year_net, row?.year_cogs, row?.year_bills, row?.year_qty),
+    "All Time": build(row?.all_rev, row?.all_net, row?.all_cogs, row?.all_bills, row?.all_qty),
   };
+}
+
+export interface MonthlySalesPoint {
+  /** First day of the month, YYYY-MM-01 (India time). */
+  month: string;
+  /** Sales with GST, returns taken off. */
+  sales: number;
+  /** Sales before GST. */
+  net: number;
+  /** What the sold items cost. */
+  cost: number;
+}
+
+/** The last 12 months of sales, cost and (net − cost) profit, including months with no sales. */
+export async function loadMonthlySales(
+  client: PoolClient,
+  tenantId: string,
+  branchIds: string[]
+): Promise<MonthlySalesPoint[]> {
+  const res = await client.query<{ month: string; sales: string; net: string; cost: string }>(
+    `WITH months AS (
+       SELECT generate_series(
+         date_trunc('month', (now() AT TIME ZONE 'Asia/Kolkata')::date) - interval '11 months',
+         date_trunc('month', (now() AT TIME ZONE 'Asia/Kolkata')::date),
+         interval '1 month'
+       )::date AS month
+     ),
+     lines AS (
+       SELECT date_trunc('month', (i.created_at AT TIME ZONE 'Asia/Kolkata')::date)::date AS month,
+              CASE WHEN i.invoice_type = 'return_credit_note' THEN -1 ELSE 1 END AS sign,
+              ii.line_total, ii.taxable_value,
+              ii.qty * COALESCE(NULLIF(ii.cost_price_snapshot, 0), NULLIF(pv.avg_cost, 0), NULLIF(pv.cost_price, 0), 0) AS cost
+       FROM public.invoices i
+       JOIN public.invoice_items ii ON ii.invoice_id = i.id AND ii.tenant_id = i.tenant_id
+       LEFT JOIN public.product_variants pv ON pv.id = ii.variant_id
+       WHERE i.tenant_id = $1
+         AND i.branch_id = ANY($2::uuid[])
+         AND i.status NOT IN ('draft', 'cancelled')
+         AND i.invoice_type IN ('sale', 'estimate_bill_of_supply', 'return_credit_note')
+         AND i.created_at >= (date_trunc('month', (now() AT TIME ZONE 'Asia/Kolkata')::date) - interval '11 months') AT TIME ZONE 'Asia/Kolkata'
+     )
+     SELECT to_char(m.month, 'YYYY-MM-DD') AS month,
+            COALESCE(SUM(l.sign * l.line_total), 0)::text AS sales,
+            COALESCE(SUM(l.sign * l.taxable_value), 0)::text AS net,
+            COALESCE(SUM(l.sign * l.cost), 0)::text AS cost
+     FROM months m
+     LEFT JOIN lines l ON l.month = m.month
+     GROUP BY m.month
+     ORDER BY m.month`,
+    [tenantId, branchIds]
+  );
+  return res.rows.map((r) => ({ month: r.month, sales: Number(r.sales), net: Number(r.net), cost: Number(r.cost) }));
 }
 
 export async function loadStockValuation(

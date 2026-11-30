@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { Check, Search, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { isValidGstin } from "@/lib/gst/gstin";
 import { matchSizeRun, sizeAxisKey, variantOptions, type SizeRunVariant } from "@/lib/catalog/size-run";
 import { INDIAN_STATES } from "@/lib/constants/saas";
 import type { CustomFieldRow, HsnCodeRow, RatioPreset } from "@/types/database";
@@ -317,20 +318,7 @@ export function HsnCombobox({
 }
 
 /** GSTIN input with regex + mod-36 validation & automatic Indian state-code extraction. */
-const GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-export function isValidGstin(gstin: string): boolean {
-  const clean = gstin.trim().toUpperCase();
-  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(clean)) return false;
-  let sum = 0;
-  for (let i = 0; i < 14; i++) {
-    const code = GSTIN_CHARS.indexOf(clean[i]);
-    const factor = i % 2 === 0 ? 1 : 2;
-    const prod = code * factor;
-    sum += Math.floor(prod / 36) + (prod % 36);
-  }
-  const checkIdx = (36 - (sum % 36)) % 36;
-  return clean[14] === GSTIN_CHARS[checkIdx];
-}
+export { isValidGstin };
 
 export function GstinInput({
   value,

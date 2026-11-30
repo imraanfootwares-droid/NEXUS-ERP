@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { ledgerLabels } from "@/lib/ledger/labels";
 import { canAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
@@ -109,6 +110,7 @@ export async function GET(
   }
 
   // Build tabular rows for Excel and CSV
+  const labels = ledgerLabels(type);
   const statementRows = statement.rows.map((r) => {
     const base: Record<string, string | number> = {
       "Date & Time": new Date(r.entryDate).toLocaleString("en-IN", {
@@ -122,9 +124,9 @@ export async function GET(
     for (const f of activeHeaderFields) {
       base[f.label] = r.extraFields[f.key] ?? "";
     }
-    base["Debit (INR)"] = r.debit;
-    base["Credit (INR)"] = r.credit;
-    base["Balance (INR)"] = `${Math.abs(r.balance).toFixed(2)} ${r.balance >= 0 ? "Dr" : "Cr"}`;
+    base[`${labels.debit} (INR)`] = r.debit;
+    base[`${labels.credit} (INR)`] = r.credit;
+    base["Balance (INR)"] = `${Math.abs(r.balance).toFixed(2)} ${labels.side(r.balance)}`;
     base["Built By"] = r.actorName
       ? `${r.actorName}${r.actorLogin ? ` (@${r.actorLogin})` : ""}`
       : "";
@@ -160,8 +162,8 @@ export async function GET(
       "Ch./Voc",
       "Particulars",
       ...activeHeaderFields.map((f) => f.label),
-      "Debit (INR)",
-      "Credit (INR)",
+      `${labels.debit} (INR)`,
+      `${labels.credit} (INR)`,
       "Balance (INR)",
       "Built By",
     ];

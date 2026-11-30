@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Package, Plus, Printer, ShoppingBag, Trash2, Truck } from "lucide-react";
@@ -8,7 +9,7 @@ import { Paged } from "@/components/ui/pagination";
 import { toast } from "sonner";
 import { InlineRowsSkeleton } from "@/components/ui/page-skeletons";
 import {
-  createAndDispatchTransferAction,
+  sendStockAction,
   getTransferItemsAction,
   receiveTransferAction,
   recordPurchaseAction,
@@ -61,6 +62,7 @@ export function OperationsHubClient({
   canReceive: boolean;
 }) {
   const router = useRouter();
+  const shopUnit = useShopUnit();
   const [tab, setTab] = useState(transfersEnabled ? "transfers" : "purchase");
 
   // Group variants by product model for easy 2-step selection (Pick Model -> Pick Size/Colour)
@@ -155,8 +157,8 @@ export function OperationsHubClient({
 
     const unitSummary =
       trQtyMode === "cartons"
-        ? `${Number(trQtyInput)} ctn × ${Number(trCartonPack)} = ${computedTrQty} pairs`
-        : `${computedTrQty} pairs`;
+        ? `${Number(trQtyInput)} ctn × ${Number(trCartonPack)} = ${computedTrQty} ${shopUnit.many}`
+        : `${computedTrQty} ${shopUnit.many}`;
 
     setTrItems((prev) => {
       const next = [...prev];
@@ -168,7 +170,7 @@ export function OperationsHubClient({
           next[idx] = {
             ...next[idx],
             qty_sent: newQty,
-            unitSummary: `${newQty} pairs`,
+            unitSummary: `${newQty} ${shopUnit.many}`,
           };
         } else {
           next.push({
@@ -225,7 +227,7 @@ export function OperationsHubClient({
             <CardHeader>
               <h3 className="text-sm font-semibold">Send Stock to Another Branch</h3>
               <p className="mt-0.5 text-xs text-[#77777d]">
-                Select the branch, choose your model &amp; cartons/pairs, enter transport details, and send.
+                Select the branch, choose your product &amp; cartons/{shopUnit.many}, enter transport details, and send.
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -288,7 +290,7 @@ export function OperationsHubClient({
                           : "text-[#55555b] hover:text-[#171717]"
                       }`}
                     >
-                      Pairs / Pieces
+                      {shopUnit.Many}
                     </button>
                   </div>
                 </div>
@@ -383,12 +385,12 @@ export function OperationsHubClient({
                         />
                       </div>
                       <div className="pb-2 font-mono text-xs font-semibold text-[#55555b]">
-                        = {computedTrQty} pairs each
+                        = {computedTrQty} {shopUnit.many} each
                       </div>
                     </>
                   ) : (
                     <div className="w-32">
-                      <Label>Pairs Each</Label>
+                      <Label>{shopUnit.Many} each</Label>
                       <Input
                         type="text"
                         inputMode="numeric"
@@ -488,7 +490,7 @@ export function OperationsHubClient({
                           label: v.product_name,
                           sublabel: v.sku,
                           qty_sent: computedTrQty,
-                          unitSummary: `${computedTrQty} pairs`,
+                          unitSummary: `${computedTrQty} ${shopUnit.many}`,
                           transfer_price: Number(v.avg_cost) || 0,
                           gst_rate: Number(v.gst_rate) || 0,
                         }))
@@ -499,19 +501,27 @@ export function OperationsHubClient({
                   }
                   setSending(true);
                   try {
-                    const transferId = await createAndDispatchTransferAction({
-                      fromBranchId: fromBranch,
-                      toBranchId: toBranch,
-                      transportName: transport || undefined,
-                      lrNumber: lrNo || undefined,
-                      vehicleNo: vehicleNo || undefined,
-                      items: list.map((x) => ({
-                        variant_id: x.variant_id,
-                        qty_sent: x.qty_sent,
-                        transfer_price: x.transfer_price,
-                        gst_rate: x.gst_rate,
-                      })),
-                    });
+                    const sent = await sendStockAction(
+                      {
+                        fromBranchId: fromBranch,
+                        toBranchId: toBranch,
+                        transportName: transport || undefined,
+                        lrNumber: lrNo || undefined,
+                        vehicleNo: vehicleNo || undefined,
+                        items: list.map((x) => ({
+                          variant_id: x.variant_id,
+                          qty_sent: x.qty_sent,
+                          transfer_price: x.transfer_price,
+                          gst_rate: x.gst_rate,
+                        })),
+                      },
+                      Object.fromEntries(list.map((x) => [x.variant_id, x.sublabel ? `${x.label} (${x.sublabel})` : x.label]))
+                    );
+                    if (!sent.ok) {
+                      toast.error(sent.error);
+                      return;
+                    }
+                    const transferId = sent.id;
                     toast.success("Stock sent! Delivery slip ready.");
                     setTrItems([]);
                     setTransport("");
@@ -743,11 +753,11 @@ export function OperationsHubClient({
                         onChange={(e) => setPoQtyMode(e.target.value as "cartons" | "pairs")}
                       >
                         <option value="cartons">Cartons</option>
-                        <option value="pairs">Pairs</option>
+                        <option value="pairs">{shopUnit.Many}</option>
                       </Select>
                     </div>
                     <div>
-                      <Label>{poQtyMode === "cartons" ? "Cartons" : "Pairs"}</Label>
+                      <Label>{poQtyMode === "cartons" ? "Cartons" : shopUnit.Many}</Label>
                       <Input
                         type="text"
                         inputMode="numeric"
@@ -769,7 +779,7 @@ export function OperationsHubClient({
                       </div>
                     )}
                     <div>
-                      <Label>Cost / Pair (₹)</Label>
+                      <Label>Cost / {shopUnit.One} (₹)</Label>
                       <Input
                         type="text"
                         inputMode="decimal"
@@ -842,7 +852,7 @@ export function OperationsHubClient({
                 <div>
                   <p className="font-semibold text-[#171717]">{row.product_name}</p>
                   <p className="text-[11px] text-[#77777d]">
-                    {row.sku} · Sent: {row.qty_sent} pairs
+                    {row.sku} · Sent: {row.qty_sent} {shopUnit.many}
                   </p>
                 </div>
                 <div className="w-28">

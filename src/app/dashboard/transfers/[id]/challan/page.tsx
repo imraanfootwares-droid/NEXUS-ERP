@@ -64,6 +64,9 @@ export default async function TransferChallanPage({
             <p className="font-bold text-base">{tr.doc_number}</p>
             <p>Status: {tr.status}</p>
             {tr.eway_bill_no && <p>E-Way Bill: {tr.eway_bill_no}</p>}
+            {tr.transport_name && <p>Transport: {tr.transport_name}</p>}
+            {tr.lr_number && <p>LR No.: {tr.lr_number}</p>}
+            {tr.vehicle_no && <p>Vehicle: {tr.vehicle_no}</p>}
           </div>
         </div>
 

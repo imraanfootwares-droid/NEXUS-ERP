@@ -1,5 +1,116 @@
 # Nexus ERP — test report
 
+## 1.8.3 (30 November 2026): products for every business type
+
+Installer: `dist-desktop/Nexus ERP Setup 1.8.3.exe`. Web: Cloudflare version ea8d92ce (before: 6cfc7f10).
+140 unit tests and 72 Windows feature tests pass; checked in the app's code against the test shop's database.
+
+- **Article / item code is optional** in Add Product, the supplier bill's "new product" and Excel import. A blank code
+  becomes the name's initials and a number (Green Sandal → GS-0001). A blank code on edit keeps the old one. Only the
+  product name is needed. The supplier form no longer forces HSN 6403 and the unit "Pair" on every business.
+- **Words follow the unit**: Stock, Send Stock, supplier bills, import, settings and Stock Value say pairs, pieces,
+  units, packs, kg… from the business type or the product's own unit. Stock quantities accept decimals (2.5 kg).
+- **Quick restock**: "Add Stock" on Home's low-stock list and a Restock button on low / out-of-stock products open one
+  form with every size and colour, what is left, a box for each and "same number for every item"; saved together.
+- **IMEI / serial, batch and expiry on bill lines**: shops whose products have an IMEI/serial field (electronics) or
+  batch/expiry fields (grocery) get boxes on each bill line, printed on every bill design and PDF
+  ("— IMEI/S.No: …, Batch B24, Exp 2027-03"). Any shop gets them by adding such a field in Product Options.
+- **Stock Value graph**: monthly sales, profit and cost for 12 months, continuing (dashed) to what the stock on hand
+  brings at retail and wholesale; hover shows the figures.
+- **Safer start-up**: a database that is slow to start after an update or crash is tried four times before it is
+  treated as damaged, and the data folder is never deleted (it is only moved aside). Automatic recovery skips backups
+  that hold no shop, and says in the log why a backup was skipped.
+
+Not done yet: stock is not tracked per batch (no "expiring soon" list, no oldest-batch-first at billing); batch and
+expiry are not asked for on supplier bills.
+
+**Test-PC incident:** the test shop's database was found empty after the app was force-closed and reinstalled from
+the testing tools on 29 Nov 22:00. It was restored from that evening's backup (30 tables, 272 rows, 8 photos). The
+cause was not proven; the copy of the app started by the testing tools also could not see its own licence and backup
+files, so it is most likely an artefact of how it was started. The start-up changes above remove the one code path
+that could delete data.
+
+## 1.8.2 (29 November 2026): open items closed
+
+Installer: `dist-desktop/Nexus ERP Setup 1.8.2.exe`, installed over 1.8.1 on the test PC with its data.
+
+- **All Bills**: every bill has a "GST Bill" or "Normal Bill" tag, and tabs filter All / GST bills / Normal bills
+  (with counts). The filter works with search and across pages. Credit notes come from GST bills, so they are listed
+  with GST bills.
+- **Normal Bills now count** in Home (today, month, dues, chart, recent bills) and Stock Value sales and profit.
+- **Excel has product photos**: Stock Value Excel (photo column) and the Products sheet of "download all data".
+  The web app adds photos for the first 300 / 200 products; the Windows app for all. Checked with a second
+  spreadsheet reader. The Reports page and Stock page "Stock Valuation" PDF and Excel now open the same export with
+  photos.
+- Footwear HSN price rule is explained under GST % in Add and Edit Product.
+- Supplier statements: purchases are "Purchases (Cr)", payments "Payments (Dr)", money owed shows "Cr"
+  (on screen, Excel, CSV, PDF). Amounts are unchanged.
+- Delete on the customer and supplier statement says "Move to Trash" when Trash is on.
+- Online Catalogue on an unlinked PC says "Not connected to the website" with what to do.
+- Windows Backups tab no longer shows cloud wording or "R2"; the cloud "Backup Now" button is web only.
+- Empty sales chart axis reads ₹250 … ₹1k instead of ₹1, ₹1, ₹1.
+- "make 1 bills" reads "make 1 bill".
+
+137 unit tests and 70 Windows feature tests pass; the web build was run in the local Cloudflare preview.
+`fflate` (used for Excel photos) comes in through existing packages; `npm install fflate --save` failed on an
+unrelated peer-dependency conflict, so add it to `package.json` when that conflict is fixed.
+
+Still not done: WhatsApp send not pressed; publishing auto-updates needs a public download address for the installer.
+
+## Last pass before testers: 1.8.0 → 1.8.1 (29 November 2026)
+
+The old 1.0.0 install on the test PC was removed (development data, backed up to
+`C:\Users\offic\NexusERP-backup-before-1.8.0-2026-11-29`), then `Nexus ERP Setup 1.8.0.exe` was installed with its
+installer and used as a shop would: offline activation key, sign-up, products with JPG, PNG and WebP photos, GST and
+Normal bills, return, cancel, delete, Trash restore, supplier purchase with bill photo, second branch, staff login,
+stock transfer, logo, every report and download, backups and the update check.
+
+### Fixed in 1.8.1
+
+| Problem found | Effect | Fix |
+|---|---|---|
+| Shops set up before 1.6.0, or restored from such a backup, are saved as web app shops | After updating, the web app's yearly bill limit (1,000 bills on Tier 1) would stop billing on the PC | The app marks its own shop as a Windows shop at every start and after every restore |
+| Profit on Stock Value included GST | Profit and margin too high by the GST collected | Profit is worked out before GST |
+| GST report and full-data dates | A bill made on 29 Nov showed as `"2026-11-28T18:30:00.000Z"` | Plain dates (2026-11-29) in India time |
+| Send Stock with more than is in stock | Screen showed "Minified React error #441" | "Not enough stock to send …: 7 in this branch" |
+| Add Product after saving a product | The next product's form kept the old prices | Prices start empty |
+| Shop address from sign-up not used | First bills had no seller address | Sign-up address and phone go on the main branch |
+| Sign-up box takes "GSTIN / PAN / Reg. No." | A PAN or a GSTIN with a wrong check digit was printed as the GSTIN on tax invoices | Only a valid GSTIN is used on bills |
+| Delete bill asked "Delete permanently?" | Bills actually go to Trash | Says "Move to Trash" when Trash is on |
+| Owner sign-in on a PC activated with a key | Waited up to 30 seconds for the website | Waits at most 5 seconds |
+| Delivery challan on screen | Transport, LR and vehicle missing (they were in the PDF) | Shown |
+
+All fixes were rechecked in the installed app after updating 1.8.0 → 1.8.1 over the test data (bills, products and
+stock unchanged). 137 unit tests and 70 Windows feature tests pass. The web app gets the same fixes only at the next
+`npm run deploy`.
+
+### Checked and working
+
+- Windows has no bill limit: with the Tier 4 limit set to 1 in the PC's database, more bills still went through.
+- Photos: JPG, PNG and WebP upload from the Add Product form and from the product card; replacing a photo removes the
+  old file. Photos and the logo appear in the PDF catalogue (all price choices), Stock Value PDF and bill PDF; the logo
+  appears in every report PDF.
+- Bills: GST totals (₹5,235.24 + ₹261.76 = ₹5,497), Normal bill, return with refund, cancel, Trash and restore, stock
+  correct after each.
+- Home chart: Weekly, Monthly, Yearly views with hover details.
+- Reports: every report in Excel, CSV, PDF; e-way and e-invoice JSON; full data in Excel, CSV zip and PDF; ledgers.
+- Staff: must set a new password first, sees only allowed menus, blocked from GST and full-data exports.
+
+### Still open (decisions or larger work)
+
+- **Normal Bills are left out of Home and Stock Value sales and profit** (they are in reports and stock). Decide
+  whether they should count.
+- **Excel exports have no pictures.** CSV cannot hold pictures; Excel can, but needs new export code.
+- The report-page "Stock Valuation" PDF shows the logo but not product photos (the Stock Value page PDF does).
+- The footwear HSN price rule (5% up to ₹2,500, 18% above) overrides the GST % typed on a product, without saying so.
+- Supplier statements show money owed to a supplier as "Dr"; accountants expect "Cr".
+- Online Catalogue on a PC activated with a key says "Could not reach the website" instead of "not connected to an
+  account".
+- Your website has no update file yet (`/updates/latest.json` is missing), so apps report "up to date".
+- WhatsApp sending was not pressed (it would open a chat with the test number).
+
+## Earlier pass
+
 Installer: `dist-desktop/Nexus ERP Setup 1.6.0.exe` (29 November 2026).
 
 ## How it was checked

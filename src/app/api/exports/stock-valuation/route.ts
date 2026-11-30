@@ -118,7 +118,17 @@ export async function GET(request: NextRequest) {
 
   const XLSX = await import("xlsx");
   const wb = XLSX.utils.book_new();
-  const wsProducts = XLSX.utils.json_to_sheet(productRows);
+  // The first column holds each product's photo; the web app adds them for the first 300 products.
+  const withPhotos = isDesktopMode() ? report.products.length : 300;
+  const photos = await mapInBatches(report.products, 16, async (p, index) =>
+    index < withPhotos ? fetchImageForPdf(p.thumb_url, { format: "jpeg", maxDim: 160 }) : null
+  );
+  const hasPhotos = photos.some(Boolean);
+  const wsProducts = XLSX.utils.json_to_sheet(hasPhotos ? productRows.map((r) => ({ Photo: "", ...r })) : productRows);
+  if (hasPhotos) {
+    wsProducts["!cols"] = [{ wpx: 84 }];
+    wsProducts["!rows"] = [{ hpx: 22 }, ...report.products.map(() => ({ hpx: 80 }))];
+  }
   const summaryRows = [
     { Metric: "Business", Value: ctx.tenant.name },
     { Metric: "Branch Scope", Value: branchScopeLabel },
@@ -143,7 +153,17 @@ export async function GET(request: NextRequest) {
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), "Summary");
   XLSX.utils.book_append_sheet(wb, wsProducts, "All Products Valuation");
-  const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  let buf: Uint8Array = new Uint8Array(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer);
+  if (hasPhotos) {
+    const { addPicturesToSheet } = await import("@/lib/exports/xlsx-images");
+    // "All Products Valuation" is the second sheet.
+    buf = addPicturesToSheet(
+      buf,
+      2,
+      photos.flatMap((dataUrl, i) => (dataUrl ? [{ row: i + 1, col: 0, dataUrl }] : [])),
+      { width: 84, height: 80 }
+    );
+  }
   return new NextResponse(new Uint8Array(buf), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

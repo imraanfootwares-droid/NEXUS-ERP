@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import { Download, Upload } from "lucide-react";
@@ -21,13 +22,14 @@ export function StockImportClient({
 }) {
   const router = useRouter();
   const [branchId, setBranchId] = useState(branches[0]?.id ?? "");
+  const shopUnit = useShopUnit();
   const [validRows, setValidRows] = useState<ParsedStockRow[]>([]);
   const [errors, setErrors] = useState<Array<{ rowNo: number; message: string }>>([]);
   const [busy, setBusy] = useState(false);
   const [staged, setStaged] = useState(0);
 
   const downloadTemplate = () => {
-    const bytes = buildStockTemplateWorkbook(axisNames, customFieldKeys, "Pair");
+    const bytes = buildStockTemplateWorkbook(axisNames, customFieldKeys, shopUnit.One);
     const blob = new Blob([bytes.buffer as ArrayBuffer], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
@@ -50,7 +52,7 @@ export function StockImportClient({
         : XLSX.read(await file.arrayBuffer(), { type: "array" });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
-      const parsed = parseStockRows(json, axisNames, customFieldKeys, "Pair");
+      const parsed = parseStockRows(json, axisNames, customFieldKeys, shopUnit.One);
       setValidRows(parsed.validRows);
       setErrors(parsed.errors);
       if (json.length === 0) toast.error("This file has no rows.");

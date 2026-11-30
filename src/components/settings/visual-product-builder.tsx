@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import {
   Check,
   Link2,
@@ -83,6 +84,7 @@ export function VisualProductBuilder({
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   const [zoom, setZoom] = useState(0.86);
+  const shopUnit = useShopUnit();
   const [pan, setPan] = useState({ x: 18, y: 18 });
   const [panning, setPanning] = useState(false);
   const [full, setFull] = useState(false);
@@ -939,7 +941,7 @@ export function VisualProductBuilder({
                   />
                 </div>
                 <div>
-                  <Label>Pairs per Box</Label>
+                  <Label>{shopUnit.Many} per box</Label>
                   <Input
                     type="text"
                     inputMode="numeric"

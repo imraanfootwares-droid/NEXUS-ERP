@@ -4,7 +4,10 @@ import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
 import { exportResponse, isExportFormat } from "@/lib/exports/export-response";
 import { collectExport } from "@/lib/exports/full-export";
-import { shopLogoForPdf } from "@/lib/pdf/image-helper";
+import { mapInBatches } from "@/lib/async";
+import { isDesktopMode } from "@/lib/env";
+import { fetchImageForPdf, shopLogoForPdf } from "@/lib/pdf/image-helper";
+import { deriveThumbKey, getPublicAssetUrl } from "@/lib/storage/s3-client";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -37,5 +40,19 @@ export async function GET(request: NextRequest) {
     )
   );
   const logo = format === "pdf" ? await shopLogoForPdf(tenant.brand_config) : null;
-  return exportResponse(sheets, format, tenant.slug, `${tenant.name} - Full Data Export`, logo);
+
+  // Excel gets each product's photo; the web app adds them for the first 200 products.
+  let pictures: { table: string; photos: Array<string | null> } | undefined;
+  const products = format === "xlsx" ? sheets.find((s) => s.table === "products") : undefined;
+  const keyColumn = products ? products.columns.indexOf("primary_image_key") : -1;
+  if (products && keyColumn >= 0) {
+    const limit = isDesktopMode() ? products.rows.length : 200;
+    const photos = await mapInBatches(products.rows, 16, async (row, index) => {
+      const key = row[keyColumn];
+      if (index >= limit || typeof key !== "string" || !key) return null;
+      return fetchImageForPdf(getPublicAssetUrl(deriveThumbKey(key)), { format: "jpeg", maxDim: 160 });
+    });
+    pictures = { table: "products", photos };
+  }
+  return exportResponse(sheets, format, tenant.slug, `${tenant.name} - Full Data Export`, logo, pictures);
 }

@@ -183,7 +183,12 @@ export async function POST(request: NextRequest) {
     await query("SELECT public.auth_record_login_attempt($1, true)", [user.id]);
 
     if (isDesktopMode() && user.role === "owner" && user.tenant_id && user.email) {
-      if (await linkExistingAccount(user.email, password)) {
+      // Sign-in waits at most 5 seconds for the website; a slow link finishes in the background.
+      const linked = await Promise.race([
+        linkExistingAccount(user.email, password).catch(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+      ]);
+      if (linked) {
         // The first check-in may have replaced the saved password and signed out old sessions.
         const refreshed = (await findUser()).rows[0];
         if (refreshed) Object.assign(user, refreshed);

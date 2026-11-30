@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Building2, Check, CheckCircle2, Download, Eye, FileText, Globe, KeyRound, Landmark, Layers, LayoutGrid, Network, Package, Pencil, Plus, Receipt, RefreshCw, SlidersHorizontal, Trash2, Upload, User } from "lucide-react";
@@ -80,6 +81,7 @@ export function SettingsHubClient({
   categoryPresetsEnabled = true,
   visualBuilderEnabled = true,
   backupsEnabled,
+  windowsApp = false,
 }: {
   tenant: TenantRow;
   branches: BranchRow[];
@@ -115,9 +117,12 @@ export function SettingsHubClient({
   categoryPresetsEnabled?: boolean;
   visualBuilderEnabled?: boolean;
   backupsEnabled: boolean;
+  /** The Windows app keeps its backups on the PC, not in the cloud. */
+  windowsApp?: boolean;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState(initialTab);
+  const shopUnit = useShopUnit();
 
   // My Profile state
   const [myName, setMyName] = useState(currentUser.full_name);
@@ -1297,7 +1302,7 @@ export function SettingsHubClient({
         }> = [
           { label: "+ Sole Type", name: "Sole Type", type: "select", opts: "PU, EVA, TPR, Airmax, Leather", bill: false, web: true, pdf: true },
           { label: "+ Upper Material", name: "Upper Material", type: "select", opts: "Genuine Leather, Mesh, Rexine, Suede", bill: false, web: true, pdf: true },
-          { label: "+ Pairs / Carton", name: "Pairs per Carton", type: "number", opts: "", bill: true, web: true, pdf: true },
+          { label: `+ ${shopUnit.Many} / Carton`, name: `${shopUnit.Many} per Carton`, type: "number", opts: "", bill: true, web: true, pdf: true },
           { label: "+ Warranty", name: "Warranty", type: "text", opts: "", bill: true, web: true, pdf: false },
         ];
 
@@ -1755,7 +1760,7 @@ export function SettingsHubClient({
                               />
                             </div>
                             <div className="sm:col-span-4">
-                              <Label className="text-[11px]">Pairs per Box / Carton</Label>
+                              <Label className="text-[11px]">{shopUnit.Many} per box / carton</Label>
                               <Input
                                 type="text"
                                 inputMode="numeric"
@@ -2994,12 +2999,23 @@ export function SettingsHubClient({
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
-              <h3 className="text-sm font-semibold">Cloud Backups (Auto Every 2 Days + 1-Click Backup Now)</h3>
-              <p className="text-xs text-slate-500">
-                R2 Media Used: {(tenant.storage_used_bytes / (1024 * 1024)).toFixed(2)} / {tenant.max_storage_mb} MB
-              </p>
+              {windowsApp ? (
+                <>
+                  <h3 className="text-sm font-semibold">Backups</h3>
+                  <p className="text-xs text-slate-500">
+                    Saved on this PC automatically every 6 hours and when Nexus ERP closes. Copy one to a USB drive now and then.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-sm font-semibold">Cloud Backups (Auto Every 2 Days + 1-Click Backup Now)</h3>
+                  <p className="text-xs text-slate-500">
+                    Photo storage used: {(tenant.storage_used_bytes / (1024 * 1024)).toFixed(2)} / {tenant.max_storage_mb} MB
+                  </p>
+                </>
+              )}
             </div>
-            {backupsEnabled && permissions["backups.manage"] && (
+            {!windowsApp && backupsEnabled && permissions["backups.manage"] && (
               <Button
                 size="sm"
                 onClick={async () => {

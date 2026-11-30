@@ -89,11 +89,14 @@ export function parseStockRows(
 
   rawRows.forEach((raw, idx) => {
     const rowNo = idx + 2;
-    const modelCode = String(raw.model_code ?? "").trim().toUpperCase();
     const name = String(raw.name ?? "").trim();
+    // The code is optional: rows with the same name and no code become one product.
+    const modelCode =
+      String(raw.model_code ?? "").trim().toUpperCase() ||
+      name.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
 
-    if (!modelCode || !name) {
-      errors.push({ rowNo, message: "model_code and name are required." });
+    if (!name || !modelCode) {
+      errors.push({ rowNo, message: "Each row needs a product name." });
       return;
     }
 

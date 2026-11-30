@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { withTenantTx } from "@/lib/db";
+import { isDesktopMode } from "@/lib/env";
 import type { CustomFieldRow, VariantAxisRow } from "@/types/database";
 import { SettingsHubClient } from "./_client";
 
@@ -104,6 +105,7 @@ export default async function SettingsPage({
         categoryPresetsEnabled={ctx.enabledFeatures.category_size_presets}
         visualBuilderEnabled={ctx.enabledFeatures.visual_product_builder}
         backupsEnabled={ctx.enabledFeatures.daily_backups}
+        windowsApp={isDesktopMode()}
       />
     </div>
   );

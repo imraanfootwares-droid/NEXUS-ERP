@@ -1,11 +1,15 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { useShopUnit } from "@/components/providers/shop-unit";
 import {
+  Area,
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
   Legend,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -16,6 +20,7 @@ import { DownloadMenu } from "@/components/ui/download-menu";
 import { Badge } from "@/components/ui/primitives";
 import { Segmented, StatTray, TrayCard } from "@/components/ui/spark";
 import type {
+  MonthlySalesPoint,
   PeriodProfitSummary,
   ProductValuationRow,
   ProfitPeriodKey,
@@ -24,6 +29,26 @@ import type {
 
 const inr = (n: number) =>
   `₹${Math.round(n).toLocaleString("en-IN")}`;
+
+const compactInr = (v: number) =>
+  Math.abs(v) >= 10000000
+    ? `₹${(v / 10000000).toFixed(1)}Cr`
+    : Math.abs(v) >= 100000
+    ? `₹${(v / 100000).toFixed(1)}L`
+    : Math.abs(v) >= 1000
+    ? `₹${(v / 1000).toFixed(0)}k`
+    : `₹${Math.round(v)}`;
+
+const STOCK_POINT = "If stock sells";
+
+/** Colours of this page: ink for sales, green for retail and profit, blue for wholesale, slate for cost. */
+const SERIES = {
+  sales: "#171717",
+  profit: "#10b981",
+  cost: "#64748b",
+  retail: "#10b981",
+  wholesale: "#0ea5e9",
+};
 
 const CHART_MODES = ["Top Products", "By Category"] as const;
 const PERIOD_OPTIONS: readonly ProfitPeriodKey[] = [
@@ -37,15 +62,19 @@ const PERIOD_OPTIONS: readonly ProfitPeriodKey[] = [
 export function StockValuationPanel({
   report,
   periodProfit,
+  monthly = [],
   showCostAndProfit,
 }: {
   report: StockValuationReport;
   periodProfit?: PeriodProfitSummary | null;
+  /** Last 12 months of sales; the graph continues to what today's stock can bring. */
+  monthly?: MonthlySalesPoint[];
   showCostAndProfit: boolean;
 }) {
   const [chartMode, setChartMode] = useState<(typeof CHART_MODES)[number]>("Top Products");
   const [period, setPeriod] = useState<ProfitPeriodKey>("This Month");
   const [mounted, setMounted] = useState(false);
+  const shopUnit = useShopUnit();
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -68,6 +97,44 @@ export function StockValuationPanel({
           Wholesale: Math.round(c.total_wholesale_value),
           Retail: Math.round(c.total_retail_value),
         }));
+
+  // Actual months, then one more point: the money the stock on hand can still bring.
+  type TrendRow = {
+    label: string;
+    Sales?: number;
+    Profit?: number;
+    Cost?: number;
+    ExpectedRetail?: number;
+    ExpectedWholesale?: number;
+    ExpectedProfit?: number;
+  };
+  const trend: TrendRow[] = monthly.map((m) => ({
+    label: new Date(`${m.month}T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "2-digit" }),
+    Sales: Math.round(m.sales),
+    ...(showCostAndProfit ? { Profit: Math.round(m.net - m.cost), Cost: Math.round(m.cost) } : {}),
+  }));
+  const soldInYear = monthly.reduce((sum, m) => sum + m.sales, 0);
+  if (trend.length > 0) {
+    const last = trend[trend.length - 1]!;
+    // The dashed lines start where this month ends.
+    last.ExpectedRetail = last.Sales;
+    last.ExpectedWholesale = last.Sales;
+    if (showCostAndProfit) last.ExpectedProfit = last.Profit;
+    trend.push({
+      label: STOCK_POINT,
+      ExpectedRetail: Math.round(summary.totalRetailValue),
+      ExpectedWholesale: Math.round(summary.totalWholesaleValue),
+      ...(showCostAndProfit ? { ExpectedProfit: Math.round(summary.expectedRetailProfit) } : {}),
+    });
+  }
+  const trendNames: Record<string, string> = {
+    Sales: "Sales",
+    Profit: "Profit",
+    Cost: "Cost of sold items",
+    ExpectedRetail: "Stock at retail price",
+    ExpectedWholesale: "Stock at wholesale price",
+    ExpectedProfit: "Expected retail profit",
+  };
 
   const columns: ColumnDef<ProductValuationRow>[] = [
     {
@@ -190,7 +257,7 @@ export function StockValuationPanel({
               label={`Sales (${period})`}
               value={inr(activePeriod.revenue)}
               unit={`${activePeriod.bills} bills`}
-              footnote={`${activePeriod.unitsSold.toLocaleString("en-IN")} pairs/pcs sold`}
+              footnote={`${activePeriod.unitsSold.toLocaleString("en-IN")} ${shopUnit.many} sold`}
             />
             <StatTray
               label="Cost of Sold Stock"
@@ -202,7 +269,7 @@ export function StockValuationPanel({
               label="Net Profit"
               value={inr(activePeriod.profit)}
               unit={activePeriod.profit >= 0 ? "Profit" : "Loss"}
-              footnote="Sales minus cost of sold items"
+              footnote="Sales before GST, minus cost of sold items"
             />
             <StatTray
               label="Profit Margin"
@@ -271,6 +338,141 @@ export function StockValuationPanel({
           />
         )}
       </div>
+
+      {/* Sales so far, and what the stock on hand can still bring */}
+      {trend.length > 0 && (
+        <TrayCard title="Sales, Profit & What Your Stock Can Bring">
+          <div className="flex flex-wrap gap-x-6 gap-y-1 px-1 pt-1 text-[12px] text-[#55555b]">
+            <span>
+              Sold in the last 12 months: <strong className="text-[#171717]">{inr(soldInYear)}</strong>
+            </span>
+            <span>
+              Stock on hand can bring:{" "}
+              <strong className="text-emerald-700">{inr(summary.totalRetailValue)}</strong> at retail,{" "}
+              <strong className="text-sky-700">{inr(summary.totalWholesaleValue)}</strong> at wholesale
+            </span>
+          </div>
+          <div className="w-full pt-2" style={{ width: "100%", height: 320 }}>
+            {mounted ? (
+              <ResponsiveContainer width="100%" height={310}>
+                <ComposedChart data={trend} margin={{ top: 10, right: 16, left: 4, bottom: 8 }}>
+                  <defs>
+                    <linearGradient id="nx-sales" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={SERIES.sales} stopOpacity={0.22} />
+                      <stop offset="100%" stopColor={SERIES.sales} stopOpacity={0.02} />
+                    </linearGradient>
+                    <linearGradient id="nx-profit" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={SERIES.profit} stopOpacity={0.3} />
+                      <stop offset="100%" stopColor={SERIES.profit} stopOpacity={0.03} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 11, fill: "#55555b" }}
+                    axisLine={{ stroke: "#e4e4e7" }}
+                    tickLine={false}
+                    interval="preserveStartEnd"
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: "#55555b" }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={56}
+                    tickFormatter={(v) => compactInr(Number(v))}
+                  />
+                  <Tooltip
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload?.length) return null;
+                      const atStock = label === STOCK_POINT;
+                      // A month shows what happened; the last point shows what the stock can bring.
+                      const items = payload.filter(
+                        (p) => p.value !== undefined && String(p.dataKey).startsWith("Expected") === atStock
+                      );
+                      return (
+                        <div className="rounded-[10px] border border-[#e4e4e7] bg-white px-3 py-2 text-[12px] shadow-sm">
+                          <div className="mb-1 font-semibold text-[#171717]">
+                            {atStock ? "If all stock on hand is sold" : `Month: ${String(label)}`}
+                          </div>
+                          {items.map((p) => (
+                            <div key={String(p.dataKey)} className="flex items-center justify-between gap-4">
+                              <span className="flex items-center gap-1.5 text-[#55555b]">
+                                <span className="inline-block h-2 w-2 rounded-full" style={{ background: p.color }} />
+                                {trendNames[String(p.dataKey)] ?? String(p.dataKey)}
+                              </span>
+                              <span className="font-mono font-semibold text-[#171717]">{inr(Number(p.value ?? 0))}</span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} formatter={(name) => trendNames[String(name)] ?? String(name)} />
+                  <Area
+                    type="monotone"
+                    dataKey="Sales"
+                    stroke={SERIES.sales}
+                    strokeWidth={2}
+                    fill="url(#nx-sales)"
+                    dot={{ r: 2.5 }}
+                    activeDot={{ r: 5 }}
+                    connectNulls={false}
+                  />
+                  {showCostAndProfit && (
+                    <Area
+                      type="monotone"
+                      dataKey="Profit"
+                      stroke={SERIES.profit}
+                      strokeWidth={2}
+                      fill="url(#nx-profit)"
+                      dot={{ r: 2.5 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  )}
+                  {showCostAndProfit && (
+                    <Line type="monotone" dataKey="Cost" stroke={SERIES.cost} strokeWidth={1.5} dot={false} activeDot={{ r: 4 }} />
+                  )}
+                  <Line
+                    type="linear"
+                    dataKey="ExpectedRetail"
+                    stroke={SERIES.retail}
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                    dot={{ r: 3 }}
+                    activeDot={{ r: 5 }}
+                  />
+                  <Line
+                    type="linear"
+                    dataKey="ExpectedWholesale"
+                    stroke={SERIES.wholesale}
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                    dot={{ r: 3 }}
+                    activeDot={{ r: 5 }}
+                  />
+                  {showCostAndProfit && (
+                    <Line
+                      type="linear"
+                      dataKey="ExpectedProfit"
+                      stroke={SERIES.profit}
+                      strokeWidth={1.5}
+                      strokeDasharray="2 4"
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  )}
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[310px] w-full rounded-xl bg-slate-50" />
+            )}
+          </div>
+          <p className="px-1 pb-1 text-[11px] text-[#77777d]">
+            Solid: what was sold each month. Dashed: what the stock on hand brings if it all sells. Profit is worked out
+            before GST.
+          </p>
+        </TrayCard>
+      )}
 
       {/* Valuation Comparison Bar Chart */}
       {chartData.length > 0 && (

@@ -151,5 +151,7 @@ export function billErrorMessage(err: unknown, items: Array<Record<string, unkno
   const code = (err as { code?: string } | null)?.code;
   // Only messages written for people (our own checks) reach the shop.
   if (code && code !== "P0001") return fallback;
-  return raw && raw.length <= 220 ? raw : fallback;
+  // The database words the bill limit for any number; one bill is singular.
+  const text = raw.replace(/\bmake 1 bills\b/, "make 1 bill");
+  return text && text.length <= 220 ? text : fallback;
 }

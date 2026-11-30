@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { ledgerLabels } from "@/lib/ledger/labels";
 import Link from "next/link";
 import { WhatsAppBillButton } from "@/components/billing/whatsapp-bill-button";
 import { useRouter } from "next/navigation";
@@ -52,6 +53,7 @@ export function PartyLedgerClient({
   ledgerConfig,
   canEdit,
   canUseHistory = false,
+  hasTrash = false,
   actions,
 }: {
   tenantName: string;
@@ -59,11 +61,14 @@ export function PartyLedgerClient({
   ledgerConfig: LedgerConfig;
   canEdit: boolean;
   canUseHistory?: boolean;
+  /** Deleted bills go to Trash, where they can be restored. */
+  hasTrash?: boolean;
   /** Add / Deduct, Remind, Edit, Delete — rendered under the party name. */
   actions?: React.ReactNode;
 }) {
   const router = useRouter();
   const { party, rows, totalDebit, totalCredit, closingBalance } = statement;
+  const labels = ledgerLabels(party.type);
   const activeItemCols = ledgerConfig.item_columns.filter((c) => c.enabled);
   const activeHeaderFields = ledgerConfig.header_fields.filter((f) => f.enabled);
 
@@ -287,21 +292,21 @@ export function PartyLedgerClient({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatTray label="Entries" value={rows.length} unit="Records" footnote="Bills, payments & adjustments" />
         <StatTray
-          label="Total Debit"
+          label={labels.totalDebit}
           value={`₹${totalDebit.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-          unit="Dr"
+          unit={labels.debitSide}
           footnote={party.type === "supplier" ? "Total goods purchased" : "Total bills raised"}
         />
         <StatTray
-          label="Total Credit"
+          label={labels.totalCredit}
           value={`₹${totalCredit.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-          unit="Cr"
+          unit={labels.creditSide}
           footnote={party.type === "supplier" ? "Total payments given" : "Payments & returns"}
         />
         <StatTray
           label="Closing Balance"
           value={`₹${Math.abs(closingBalance).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-          unit={closingBalance >= 0 ? "Dr" : "Cr"}
+          unit={labels.side(closingBalance)}
           footnote="Running statement balance"
         />
       </div>
@@ -315,8 +320,8 @@ export function PartyLedgerClient({
                 <th className="px-4 py-2.5">Date &amp; Time</th>
                 <th className="px-4 py-2.5">Ch./Voc</th>
                 <th className="px-4 py-2.5">Particulars</th>
-                <th className="px-4 py-2.5 text-right">Debit (₹)</th>
-                <th className="px-4 py-2.5 text-right">Credit (₹)</th>
+                <th className="px-4 py-2.5 text-right">{labels.debit} (₹)</th>
+                <th className="px-4 py-2.5 text-right">{labels.credit} (₹)</th>
                 <th className="px-4 py-2.5 text-right">Balance (₹)</th>
                 <th className="px-4 py-2.5">Built By</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
@@ -396,7 +401,7 @@ export function PartyLedgerClient({
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-bold text-[#171717]">
                         {Math.abs(r.balance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}{" "}
                         <span className="text-[10px] font-semibold text-[#77777d]">
-                          {r.balance >= 0 ? "Dr" : "Cr"}
+                          {labels.side(r.balance)}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-[11px] text-[#55555b]">
@@ -466,7 +471,9 @@ export function PartyLedgerClient({
                                     if (btn.disabled) return;
                                     if (
                                       !confirm(
-                                        `Delete bill ${r.voucherNo || ""} permanently?\n\nStock & customer balance will be reversed and logged in Change History.`
+                                        hasTrash
+                                          ? `Move bill ${r.voucherNo || ""} to Trash?\n\nStock & customer balance will be reversed. You can restore it from Trash.`
+                                          : `Delete bill ${r.voucherNo || ""} permanently?\n\nStock & customer balance will be reversed and logged in Change History.`
                                       )
                                     ) {
                                       return;
@@ -478,7 +485,7 @@ export function PartyLedgerClient({
                                         toast.error(res.error);
                                         return;
                                       }
-                                      toast.success("Bill deleted & stock restored.");
+                                      toast.success(hasTrash ? "Bill moved to Trash & stock restored." : "Bill deleted & stock restored.");
                                       router.refresh();
                                     } catch {
                                       toast.error("Could not delete bill. Please try again.");
@@ -487,7 +494,7 @@ export function PartyLedgerClient({
                                     }
                                   }}
                                   className="cursor-pointer rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50 disabled:cursor-wait disabled:opacity-50"
-                                  title="Delete bill permanently"
+                                  title={hasTrash ? "Move bill to Trash" : "Delete bill permanently"}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -531,7 +538,9 @@ export function PartyLedgerClient({
                                     if (btn.disabled) return;
                                     if (
                                       !confirm(
-                                        `Delete purchase bill ${r.voucherNo || ""} permanently?\n\nStock & supplier balance will be reversed and logged in Change History.`
+                                        hasTrash
+                                          ? `Move purchase bill ${r.voucherNo || ""} to Trash?\n\nStock & supplier balance will be reversed. You can restore it from Trash.`
+                                          : `Delete purchase bill ${r.voucherNo || ""} permanently?\n\nStock & supplier balance will be reversed and logged in Change History.`
                                       )
                                     ) {
                                       return;
@@ -685,7 +694,7 @@ export function PartyLedgerClient({
                   <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-bold">
                     ₹{Math.abs(closingBalance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}{" "}
                     <span className="text-[10.5px] text-[#77777d]">
-                      {closingBalance >= 0 ? "Dr" : "Cr"}
+                      {labels.side(closingBalance)}
                     </span>
                   </td>
                   <td colSpan={2} />
@@ -752,7 +761,7 @@ export function PartyLedgerClient({
             {editRow.sourceType === "manual" && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <Label>Debit Amount (₹)</Label>
+                  <Label>{labels.debit} amount (₹)</Label>
                   <Input
                     type="number"
                     min={0}
@@ -762,7 +771,7 @@ export function PartyLedgerClient({
                   />
                 </div>
                 <div>
-                  <Label>Credit Amount (₹)</Label>
+                  <Label>{labels.credit} amount (₹)</Label>
                   <Input
                     type="number"
                     min={0}

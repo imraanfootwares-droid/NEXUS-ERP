@@ -503,7 +503,7 @@ export function DashboardAnalyticsClient({
                           </div>
 
                           <Link
-                            href="/dashboard/stock"
+                            href={`/dashboard/stock?restock=${p.product_id}`}
                             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                               status === "red"
                                 ? "bg-rose-600 text-white hover:bg-rose-700"

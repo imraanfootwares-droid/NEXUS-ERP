@@ -103,6 +103,21 @@ interface CartLine {
   line_discount_amount: number;
   fallback_gst_rate: number;
   custom_gst?: boolean;
+  /** IMEI / serial numbers of the pieces sold (electronics). */
+  serial?: string;
+  /** Batch and expiry of the stock sold (grocery, medicines, cosmetics). */
+  batch?: string;
+  expiry?: string;
+}
+
+/** The line as printed and saved: the product, then any IMEI, batch and expiry typed for it. */
+function lineName(c: CartLine): string {
+  const extra = [
+    c.serial?.trim() ? `IMEI/S.No: ${c.serial.trim()}` : "",
+    c.batch?.trim() ? `Batch ${c.batch.trim()}` : "",
+    c.expiry?.trim() ? `Exp ${c.expiry.trim()}` : "",
+  ].filter(Boolean);
+  return extra.length ? `${c.product_name} — ${extra.join(", ")}` : c.product_name;
 }
 
 type QuickPayMode = "cash" | "upi" | "card";
@@ -135,6 +150,7 @@ export function PosTerminal({
   canEditDraft,
   draftToEdit,
   billNotice = null,
+  lineDetails = { serial: false, batch: false },
 }: {
   tenant: TenantRow;
   userId: string;
@@ -155,6 +171,8 @@ export function PosTerminal({
   canEditDraft: boolean;
   /** Web app: set when the year's bill limit is close or reached. */
   billNotice?: BillLimitNotice | null;
+  /** Show IMEI / serial, or batch and expiry, boxes on each bill line. */
+  lineDetails?: { serial: boolean; batch: boolean };
   draftToEdit?: {
     id: string;
     invoice_number?: string | null;
@@ -474,7 +492,7 @@ export function PosTerminal({
       bill_discount_value: discountsEnabled ? billDiscVal : 0,
       items: cart.map((c) => ({
         variant_id: c.variant_id,
-        product_name: c.product_name,
+        product_name: lineName(c),
         sku: c.sku,
         hsn_code: c.hsn_code,
         qty: c.qty,
@@ -1337,6 +1355,49 @@ export function PosTerminal({
                       <span className="text-[11px] text-emerald-700">−{money(c.line_discount_amount)}</span>
                     ) : null}
                   </div>
+                  {(lineDetails.serial || lineDetails.batch) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#77777d]">
+                      {lineDetails.serial && (
+                        <input
+                          type="text"
+                          aria-label={`IMEI or serial numbers for ${c.product_name}`}
+                          placeholder={c.qty > 1 ? `IMEI / serial (${c.qty}, comma separated)` : "IMEI / serial no."}
+                          value={c.serial ?? ""}
+                          onChange={(e) => {
+                            const serial = e.target.value.slice(0, 400);
+                            setCart((prev) => prev.map((it) => (it.key === c.key ? { ...it, serial } : it)));
+                          }}
+                          className="h-7 rounded-md bg-white px-2 text-[11.5px] text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.1)] focus:shadow-[0_0_0_1px_#171717] focus:outline-none min-w-[180px] flex-1 font-mono"
+                        />
+                      )}
+                      {lineDetails.batch && (
+                        <>
+                          <input
+                            type="text"
+                            aria-label={`Batch for ${c.product_name}`}
+                            placeholder="Batch"
+                            value={c.batch ?? ""}
+                            onChange={(e) => {
+                              const batch = e.target.value.slice(0, 40);
+                              setCart((prev) => prev.map((it) => (it.key === c.key ? { ...it, batch } : it)));
+                            }}
+                            className="h-7 rounded-md bg-white px-2 text-[11.5px] text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.1)] focus:shadow-[0_0_0_1px_#171717] focus:outline-none w-24 font-mono"
+                          />
+                          <input
+                            type="month"
+                            aria-label={`Expiry for ${c.product_name}`}
+                            title="Expiry (month)"
+                            value={c.expiry ?? ""}
+                            onChange={(e) => {
+                              const expiry = e.target.value;
+                              setCart((prev) => prev.map((it) => (it.key === c.key ? { ...it, expiry } : it)));
+                            }}
+                            className="h-7 rounded-md bg-white px-2 text-[11.5px] text-[#171717] shadow-[0_0_0_1px_rgba(0,0,0,.1)] focus:shadow-[0_0_0_1px_#171717] focus:outline-none w-36"
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
                   {cartonLineKey === c.key && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px]">
                       <input

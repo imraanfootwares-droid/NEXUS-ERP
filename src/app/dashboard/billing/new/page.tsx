@@ -1,4 +1,5 @@
 import { getBranchScope } from "@/lib/auth/active-branch";
+import { VERTICAL_PRESETS } from "@/lib/catalog/verticals";
 import { PosTerminal, type PosVariantItem } from "@/components/billing/pos-terminal";
 import { lineDiscountsWithoutBillDiscount } from "@/lib/billing/bill-math";
 import { TierLockOverlay } from "@/components/ui/kpi-grid";
@@ -168,7 +169,23 @@ export default async function PosNewBillPage({
         ...v,
         thumb_url: v.primary_image_key ? getPublicAssetUrl(deriveThumbKey(v.primary_image_key)) : null,
       }));
+      // Shops whose products have an IMEI / serial field, or batch / expiry fields (set by the
+      // business type or added in Product Options), get those boxes on each bill line.
+      const fieldKeys = await client.query<{ key: string }>(
+        "SELECT lower(field_key || ' ' || label) AS key FROM public.custom_field_definitions WHERE tenant_id = $1",
+        [ctx.tenant!.id]
+      );
+      const preset = VERTICAL_PRESETS[ctx.tenant!.vertical_key as keyof typeof VERTICAL_PRESETS];
+      const keys = [
+        ...fieldKeys.rows.map((f) => f.key),
+        ...(preset?.defaultCustomFields ?? []).map((f) => `${f.field_key} ${f.label}`.toLowerCase()),
+      ];
+      const lineDetails = {
+        serial: keys.some((k) => /imei|serial/.test(k)),
+        batch: keys.some((k) => /batch|expir/.test(k)),
+      };
       return {
+        lineDetails,
         billUsage: await loadBillUsage(client, ctx.tenant!.id),
         variants,
         customers: custRes.rows,
@@ -205,6 +222,7 @@ export default async function PosNewBillPage({
       canEditDraft={canAccess(ctx, "billing.edit").allowed}
       draftToEdit={data.draftToEdit}
       billNotice={billLimitNotice(data.billUsage)}
+      lineDetails={data.lineDetails}
     />
   );
 }

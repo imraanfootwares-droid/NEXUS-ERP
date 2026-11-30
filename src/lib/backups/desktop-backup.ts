@@ -278,6 +278,20 @@ async function* readBackupFile(filePath: string, secretOverride?: string): Async
   if (failure || !ended) throw new Error("Backup file is corrupted or truncated.");
 }
 
+/** True when the backup is complete and holds a business (a row in tenants). */
+async function backupHasShop(filePath: string): Promise<boolean> {
+  // Read to the end: leaving the stream half-read would keep it open.
+  let found = false;
+  try {
+    for await (const record of readBackupFile(filePath)) {
+      if (record[0] === "row" && record[1] === "tenants") found = true;
+    }
+  } catch {
+    return false;
+  }
+  return found;
+}
+
 /** Reads the whole file once: proves it is complete and says how many rows it holds. */
 async function checkBackupFile(filePath: string): Promise<number> {
   let rows = 0;
@@ -312,6 +326,9 @@ export async function restoreDesktopFromFile(filePath: string): Promise<{
     const client = await getPool().connect();
     try {
       const res = await restoreRowsIntoDb(client, rows(), { clearExisting: true });
+      // A backup from an older version, or from the web app, can say "web". On this PC the shop
+      // is a Windows app shop, so the web app's yearly bill limit must never stop its billing.
+      await client.query("UPDATE public.tenants SET app_channel = 'desktop' WHERE app_channel <> 'desktop'");
       return { ...res, assetsRestored };
     } finally {
       client.release();
@@ -486,10 +503,16 @@ export async function restoreNewestLocalBackup(): Promise<{
     const file = resolveLocalBackup(b.filename);
     if (!file) continue;
     try {
+      // A backup saved while the database was empty must never be chosen over one with the shop.
+      if (!(await backupHasShop(file))) {
+        console.error(`[restore] skipped ${b.filename}: it holds no shop.`);
+        continue;
+      }
       const res = await restoreDesktopFromFile(file);
       return { filename: b.filename, ...res };
-    } catch {
-      // Try next older backup if the latest one was incomplete
+    } catch (err) {
+      // Try the next older backup; say why this one was skipped, for support.
+      console.error(`[restore] skipped ${b.filename}:`, err);
     }
   }
   return null;

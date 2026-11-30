@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { assertAccess } from "@/lib/auth/access";
 import { getServerSessionContext } from "@/lib/auth/session";
 import { buildVariantSku } from "@/lib/catalog/verticals";
+import { nextAutoModelCode } from "@/lib/catalog/auto-code";
 import { withTenantTx } from "@/lib/db";
 import { pgFriendlyMessage } from "@/lib/db/errors";
 import type { PaymentMode, ProductionStage } from "@/types/database";
@@ -133,9 +134,9 @@ export async function updateProductAction(input: {
   const ctx = await getServerSessionContext();
   assertAccess(ctx, "stock.manage", { isMutation: true });
 
+  // A blank code keeps the product's current code.
   const modelCode = input.modelCode?.trim().toUpperCase() ?? "";
   const name = input.name?.trim() ?? "";
-  if (!modelCode) return { ok: false as const, error: "Model / Article Code is required." };
   if (!name) return { ok: false as const, error: "Product name is required." };
   const gst = Number(input.gstRate);
   if (!Number.isFinite(gst) || gst < 0 || gst > 40) return { ok: false as const, error: "GST % must be between 0 and 40." };
@@ -151,7 +152,7 @@ export async function updateProductAction(input: {
     async (client) => {
       await client.query(
         `UPDATE public.products
-         SET model_code = $1, name = $2, category = $3, brand = $4, uom = $5, hsn_code = $6, gst_rate = $7
+         SET model_code = COALESCE(NULLIF($1, ''), model_code), name = $2, category = $3, brand = $4, uom = $5, hsn_code = $6, gst_rate = $7
          WHERE id = $8 AND tenant_id = $9`,
         [
           modelCode,
@@ -363,8 +364,8 @@ export async function createProductWithVariantsAction(input: {
   const ctx = await getServerSessionContext();
   assertAccess(ctx, "stock.manage", { isMutation: true });
 
-  const modelCode = input.modelCode?.trim().toUpperCase() ?? "";
-  if (!modelCode) return { ok: false as const, error: "Model / Article Code is required." };
+  // The code is optional: a blank one is made from the name inside the transaction.
+  let modelCode = input.modelCode?.trim().toUpperCase() ?? "";
   if (!input.name?.trim()) return { ok: false as const, error: "Product name is required." };
   const gst = Number(input.gstRate);
   if (!Number.isFinite(gst) || gst < 0 || gst > 40) return { ok: false as const, error: "GST % must be between 0 and 40." };
@@ -398,6 +399,7 @@ export async function createProductWithVariantsAction(input: {
   created = await withTenantTx(
     { tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin },
     async (client) => {
+      if (!modelCode) modelCode = await nextAutoModelCode(client, ctx.tenant.id, input.name);
       const dup = await client.query(
         "SELECT 1 FROM public.products WHERE tenant_id = $1 AND model_code = $2 LIMIT 1",
         [ctx.tenant.id, modelCode]
@@ -440,7 +442,7 @@ export async function createProductWithVariantsAction(input: {
       for (let i = 0; i < combos.length; i++) {
         const attrs = combos[i];
         let sku =
-          buildVariantSku(input.modelCode, attrs) +
+          buildVariantSku(modelCode, attrs) +
           (combos.length > 1 && Object.keys(attrs).length === 0 ? `-${i + 1}` : "");
         if (usedSkus.has(sku)) {
           sku = `${sku}-${i + 1}`;
@@ -549,6 +551,42 @@ export async function adjustStockAction(input: {
     }
   );
   revalidatePath("/dashboard/stock");
+}
+
+/** Adds stock to several sizes / colours of a product at once; all of it is saved, or none. */
+export async function restockAction(input: {
+  branchId: string;
+  lines: Array<{ variantId: string; qty: number }>;
+  note?: string;
+}): Promise<{ ok: true; added: number } | { ok: false; error: string }> {
+  const ctx = await getServerSessionContext();
+  assertAccess(ctx, "stock.record_incoming", { branchId: input.branchId, isMutation: true });
+  const lines = input.lines.filter((l) => Number.isFinite(Number(l.qty)) && Number(l.qty) > 0);
+  if (lines.length === 0) return { ok: false, error: "Type how many to add for at least one item." };
+  try {
+    await withTenantTx({ tenantId: ctx.tenant.id, isPlatformAdmin: ctx.user.is_platform_admin }, async (client) => {
+      for (const line of lines) {
+        await client.query("SELECT public.adjust_stock_atomic($1, $2::jsonb)", [
+          ctx.tenant.id,
+          JSON.stringify({
+            branch_id: input.branchId,
+            variant_id: line.variantId,
+            change_qty: Number(line.qty),
+            reason: "adjustment",
+            notes: input.note?.trim() || "Restock",
+            actor_id: ctx.user.id,
+          }),
+        ]);
+      }
+    });
+  } catch (err) {
+    if (String((err as { digest?: unknown })?.digest ?? "").startsWith("NEXT_")) throw err;
+    console.error("[restock]", err);
+    return { ok: false, error: pgFriendlyMessage(err) ?? "Stock could not be added. Please try again." };
+  }
+  revalidatePath("/dashboard/stock");
+  revalidatePath("/dashboard");
+  return { ok: true, added: lines.reduce((s, l) => s + Number(l.qty), 0) };
 }
 
 export async function createImportJobAction(branchId: string, totalRows: number): Promise<string> {
@@ -936,6 +974,35 @@ export async function createAndDispatchTransferAction(input: {
   revalidatePath("/dashboard/operations");
   revalidatePath("/dashboard/stock");
   return transferId;
+}
+
+/**
+ * Send Stock from the screen: a refusal comes back as words the shop can act on.
+ * (A thrown error reaches the screen only as a code once the app is built.)
+ */
+export async function sendStockAction(
+  input: Parameters<typeof createAndDispatchTransferAction>[0],
+  names: Record<string, string> = {}
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  try {
+    return { ok: true, id: await createAndDispatchTransferAction(input) };
+  } catch (err) {
+    if (String((err as { digest?: unknown })?.digest ?? "").startsWith("NEXT_")) throw err;
+    console.error("[send stock]", err);
+    const raw = err instanceof Error ? err.message : "";
+    const stock = raw.match(/INSUFFICIENT_STOCK: variant ([0-9a-f-]+) has (-?[\d.]+)/i);
+    if (stock) {
+      const name = names[stock[1]] ?? "an item";
+      return { ok: false, error: `Not enough stock to send ${name}: ${Number(stock[2])} in this branch. Reduce the quantity.` };
+    }
+    const code = (err as { code?: string } | null)?.code;
+    return {
+      ok: false,
+      error:
+        pgFriendlyMessage(err) ??
+        (code === "P0001" && raw.length <= 220 ? raw : "Stock could not be sent. Please try again."),
+    };
+  }
 }
 
 export async function receiveTransferAction(

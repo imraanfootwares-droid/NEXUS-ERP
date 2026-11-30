@@ -45,9 +45,9 @@ export function trendBucketsSql(scoped: boolean, branchScoped = false): string {
       SELECT (created_at AT TIME ZONE 'Asia/Kolkata') AS ts,
              CASE WHEN invoice_type = 'return_credit_note' THEN -grand_total ELSE grand_total END AS net_total,
              CASE WHEN invoice_type = 'return_credit_note' THEN 0 ELSE due_amount END AS net_due,
-             CASE WHEN invoice_type = 'sale' THEN 1 ELSE 0 END AS is_sale
+             CASE WHEN invoice_type <> 'return_credit_note' THEN 1 ELSE 0 END AS is_sale
       FROM public.invoices
-      WHERE status NOT IN ('draft','cancelled') AND invoice_type IN ('sale', 'return_credit_note')
+      WHERE status NOT IN ('draft','cancelled') AND invoice_type IN ('sale', 'estimate_bill_of_supply', 'return_credit_note')
         AND created_at >= now() - interval '37 months'
         ${scoped ? "AND tenant_id = $1" : ""}
         ${branchScoped ? "AND branch_id = ANY($2::uuid[])" : ""}
